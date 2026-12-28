@@ -39,8 +39,9 @@ memory across both services, including the scorer's live Blood worker.
   sign-ins, whose 64 MiB Argon2id buffers are garbage once the hash returns.
   Near the limit, the runtime reclaims them sooner. `web.env` can override
   the value, because `EnvironmentFile` wins over `Environment`.
-- The scorer gets 320 MiB for its Go heap. Its short-lived `flip-score`
-  process allocates separately and exits before publication.
+- The scorer has a 320 MiB soft limit and `GOGC=50` to collect discarded
+  Wiki responses sooner. Its short-lived `flip-score` process allocates
+  separately and exits before publication.
 - Memory beyond the limits is live request state. Unbounded concurrency on
   one vCPU once grew it until the kernel OOM-killed `flip web` (#464). The
   request cap in [architecture](architecture.md) ("Serving requests") bounds it.
@@ -60,6 +61,10 @@ a second. An unreadable generation logs `flip web: refused generation file`
 and installs nothing. The installed generation then ages out, and `/health`
 reports a stopped scorer.
 
+The Linux worker links to glibc and libm on Ubuntu 24.04 amd64, the
+[host's reported OS](https://github.com/zachjustice/quality-flipping-algorithm/issues/463#issuecomment-6538992806).
+A different base image needs a compatible dynamic loader and libraries.
+
 The unit sets `FLIP_BLOOD_SCORER=/opt/flip/bin/flip-score`. The scorer
 resolves that path at startup, so a release switch keeps the old process
 paired with its worker until restart. A missing or non-executable path stops
@@ -76,7 +81,7 @@ generation against Go. `BLOOD_ARCHIVE` can name a local copy of the tarball.
 ```sh
 go build -o bin/flip ./cmd/flip
 deploy/build-scorer.sh bin/flip-score
-FLIP_BLOOD_SCORER="$PWD/bin/flip-score" bin/flip scorer
+GOMEMLIMIT=320MiB GOGC=50 FLIP_BLOOD_SCORER="$PWD/bin/flip-score" bin/flip scorer
 ```
 
 The startup log names the worker and the cycle log includes `score Blood`.

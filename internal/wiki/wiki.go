@@ -33,7 +33,7 @@
 //
 // # Concurrency
 //
-// FetchAllTimeseries fans many per-item timeseries fetches out through a
+// VisitTimeseries fans many per-item timeseries fetches out through a
 // fixed worker pool sized at the configured concurrency (default 5), each
 // reading off a channel of item IDs — bounded on purpose, because the real
 // wiki API is rate-limited and the e2e suite's fake server is
@@ -361,6 +361,20 @@ type TimeseriesResult map[string]json.RawMessage
 // on any of their requested timesteps are dropped from the result entirely
 // unless a payload exceeds its limit, which rejects the whole update.
 func (c *Client) FetchAllTimeseries(ctx context.Context, itemIDs []int, timesteps []string) (map[int]TimeseriesResult, error) {
+	out := make(map[int]TimeseriesResult, len(itemIDs))
+	err := c.VisitTimeseries(ctx, itemIDs, timesteps, func(id int, r TimeseriesResult) {
+		out[id] = r
+	})
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+// VisitTimeseries visits each complete item serially in arrival order.
+// The worker pool bounds queued data so callers can decode and discard
+// each response. As with FetchAllTimeseries, discard the batch on error.
+func (c *Client) VisitTimeseries(ctx context.Context, itemIDs []int, timesteps []string, visit func(int, TimeseriesResult)) error {
 	if timesteps == nil {
 		timesteps = []string{"5m", "1h"}
 	}
@@ -372,7 +386,7 @@ func (c *Client) FetchAllTimeseries(ctx context.Context, itemIDs []int, timestep
 	}
 
 	jobs := make(chan int)
-	results := make(chan result, len(itemIDs))
+	results := make(chan result)
 
 	numWorkers := cap(c.sem)
 	if numWorkers > len(itemIDs) && len(itemIDs) > 0 {
@@ -408,7 +422,6 @@ func (c *Client) FetchAllTimeseries(ctx context.Context, itemIDs []int, timestep
 		}
 	}()
 
-	out := make(map[int]TimeseriesResult, len(itemIDs))
 	var rejected error
 	for range itemIDs {
 		r := <-results
@@ -416,13 +429,10 @@ func (c *Client) FetchAllTimeseries(ctx context.Context, itemIDs []int, timestep
 			rejected = r.err
 		}
 		if r.series != nil {
-			out[r.id] = r.series
+			visit(r.id, r.series)
 		}
 	}
-	if rejected != nil {
-		return nil, rejected
-	}
-	return out, nil
+	return rejected
 }
 
 func unwrapData(raw json.RawMessage) (json.RawMessage, error) {

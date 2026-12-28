@@ -18,10 +18,10 @@ WorkingDirectory=/var/lib/flip-market
 # below leave each generation readable, not writable, by the flip group.
 Environment=FLIP_GENERATION_DIR=/var/lib/flip-generations
 Environment=FLIP_BLOOD_SCORER=/opt/flip/bin/flip-score
-# A soft Go heap limit of its own, apart from flip-web's. In the 2026-10-31
-# soak the cycle, then inside flip-web, added roughly 135-230 MiB to its
-# resident memory; this covers that with headroom (docs/deployment.md#memory).
+# Leave headroom for flip-web while decoding histories and publishing.
+# The worker allocates outside the Go heap and exits before publication.
 Environment=GOMEMLIMIT=320MiB
+Environment=GOGC=50
 # Requests come first. Against flip-web's default weight of 100, CPUWeight=50
 # gives the scorer 50 / (50 + 100) = 1/3 of the vCPU while flip-web keeps it
 # busy. A cycle that takes 55 s with the vCPU to itself then takes at most

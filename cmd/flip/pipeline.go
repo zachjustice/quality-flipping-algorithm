@@ -134,32 +134,34 @@ func fetchStage(ctx context.Context, cfg *config.Config, timer *stageTimer) (*sn
 	for i, m := range measurements {
 		fetchIDs[i] = int(m.ID)
 	}
-	seriesMap, err := wc.FetchAllTimeseries(ctx, fetchIDs, []string{"5m", "1h"})
+	in := &snapshot.Inputs{
+		Measurements: measurements,
+		Listed:       listed,
+		Series:       make(map[int64]snapshot.Series, len(measurements)),
+		Latest:       make(map[int64]evaluate.Latest, len(measurements)),
+	}
+	// As with FetchAllTimeseries, the last complete response for a
+	// duplicate ID wins. Check decode errors in mapping order only after
+	// the Wiki has accepted the batch.
+	decodeErrors := make(map[int64]error)
+	err = wc.VisitTimeseries(ctx, fetchIDs, []string{"5m", "1h"}, func(id int, r wiki.TimeseriesResult) {
+		s5m, s1h, err := seriesFromRaw(r)
+		decodeErrors[int64(id)] = err
+		in.Series[int64(id)] = snapshot.Series{S5m: s5m, S1h: s1h}
+	})
 	if err != nil {
 		return nil, err
 	}
-	timer.mark("timeseries fetch")
-
-	in := &snapshot.Inputs{
-		Now:          clock.Now(),
-		Measurements: measurements,
-		Listed:       listed,
-		Series:       make(map[int64]snapshot.Series, len(seriesMap)),
-		Latest:       make(map[int64]evaluate.Latest, len(seriesMap)),
-	}
+	timer.mark("timeseries fetch + decode")
+	in.Now = clock.Now()
 	for _, m := range measurements {
-		r, ok := seriesMap[int(m.ID)]
-		if !ok {
-			continue
-		}
-		s5m, s1h, err := seriesFromRaw(r)
-		if err != nil {
+		if err := decodeErrors[m.ID]; err != nil {
 			return nil, err
 		}
-		in.Series[m.ID] = snapshot.Series{S5m: s5m, S1h: s1h}
-		in.Latest[m.ID] = buildLatest(latestMap, m.ID)
+		if _, ok := in.Series[m.ID]; ok {
+			in.Latest[m.ID] = buildLatest(latestMap, m.ID)
+		}
 	}
-	timer.mark("series")
 	return in, nil
 }
 

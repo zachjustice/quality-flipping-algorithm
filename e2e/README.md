@@ -368,6 +368,10 @@ other CPUs. Each Test Account starts with 10 earlier runs' Offer history
 (`-age`), as production's reused Test Accounts do, and the deployment serves
 production's four tiers (`tools/perfhost/operator-config.yaml`).
 
+The perfhost container builds only `bin/flip` and measures the Go path.
+To include Blood in a local rehearsal, use the direct `tools/load` command
+above with `FLIP_BLOOD_SCORER` set.
+
 Set it up once, from the main checkout:
 
 ```sh

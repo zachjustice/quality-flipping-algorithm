@@ -182,6 +182,10 @@ the Prefilter measurement of every `/mapping` item, not only the ~1,000
 admitted. Scoring with Account values cleared means no Account can remove
 another's candidates.
 
+The scorer decodes each item's histories as the Wiki workers deliver them.
+Only the decoded series accumulate across items. The worker count bounds
+the number of raw responses held in memory during a market refresh.
+
 `internal/bloodscore` sends 24 hours of five-minute buckets, raw hourly
 history, item IDs, buy limits, tax exemptions, the market clock and the two
 windows from each tier's `snapshot.MarketConfig`. Blood prices each item and
