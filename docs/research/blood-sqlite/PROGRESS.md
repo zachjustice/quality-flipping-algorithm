@@ -18,3 +18,11 @@ Checks — Reproduced the previous symlink acceptance using a disposable fixture
 Review — S2 passes independent review. The previous symlink failure is resolved. No blocking standards or specification findings remain.
 
 Risks — Linux amd64 execution remains unverified for S2. Offline builds require the pinned compiler archive and native toolchain. The imported SQLite 3.45.1 wrapper remains unsuitable for concurrent production use pending F1 and F2.
+
+## F1 — Completed F1. Vendored official SQLite 3.53.3 matching the Go control, pinned Blood 0.0.25, preserved licensing, documented provenance and updates, and added runtime assertions for the linked version, source ID and all seven SQLite compile options. No Git writes.
+
+Checks — Verified the official archive and extracted files against the [SQLite release hashes](https://sqlite.org/releaselog/3_53_3.html). The new test rejected SQLite 3.45.1 and a separate build with TEMP_STORE=2. bash tools/blood-sqlite/checks/F1.sh passed on macOS arm64 and emulated Linux amd64, with 22/22 tests passing, zero skips and two byte-identical offline example builds per platform. S2, shell syntax checks and git diff HEAD --check passed.
+
+Review — F1 passes independent read-only review. No blocking standards or specification findings across all ten changed and new files.
+
+Risks — Linux testing used amd64 emulation. Native Linux remains unverified. THREADSAFE=0 and shared error state remain unchanged pending F2. The production Go backend is unchanged.

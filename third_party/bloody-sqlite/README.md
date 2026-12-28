@@ -58,7 +58,7 @@ what bsqlite does by default, and the one-row transactions then look many times 
 
 | | bloody_sqlite | bsqlite |
 |---|---|---|
-| What it is | Blood wrapper over the vendored SQLite 3.45.1 C implementation through FFI | SQLite 3 file reader, SQL engine, rollback-journal and WAL writer in pure Blood |
+| What it is | Blood wrapper over the vendored SQLite 3.53.3 C implementation through FFI | SQLite 3 file reader, SQL engine, rollback-journal and WAL writer in pure Blood |
 | Can do | SQLite's SQL surface with FTS5 enabled; opens new/edit/read files, atomic `open_new` with `finish` and `quick_check` by default, file cloning, prepared statements, typed/column insert helpers, raw handle for other C code | Reads SQLite 3 files and WAL/rollback journals; SELECT/VALUES/non-recursive WITH, joins, set operations, grouping/ordering/limits, aggregates with FILTER, window functions, scalar/JSON1/date-time functions, built-in `json_each`/`json_tree`, RETURNING, upserts, foreign keys, ALTER TABLE, triggers, views, `VACUUM`/`VACUUM MAIN`, limited FTS5, rollback-journal and WAL writes, C ABI and Wasm snapshot |
 | Cannot do | Use one connection from more than one thread (`SQLITE_THREADSAFE=0`); load SQLite extensions; stream large blobs; use SQLite's backup API; register custom SQL functions; change compile options from Blood (they are fixed in `src/c/db_sqlite.c`); avoid the C compiler/linker | `WITH RECURSIVE`; RIGHT/FULL/NATURAL joins; `REGEXP`; `MATCH` outside non-negated FTS5 queries (including `NOT MATCH` and schema expressions); custom collations; virtual tables except restricted FTS5 and built-in `json_each`/`json_tree`; UTF-16; `VACUUM INTO` and `VACUUM` targets other than MAIN; ATTACH/DETACH; ANALYZE; EXPLAIN/EXPLAIN QUERY PLAN; ORDER BY inside aggregates; `json_group_array`, `json_group_object`, `json_pretty`, `jsonb_*`; general correlated subqueries beyond plain per-row SELECT projections; TEMP objects and trigger-body restrictions apply |
 | Write conditions | SQLite's own conditions and compiled options | Writes require UTF-8, schema format 4 or an empty file, usable size >= 480 and no auto-vacuum; unsupported schema objects such as expression indexes are refused. WAL frames per generation are capped at 262,144 (1 GiB at 4 KiB pages), and writers need a private directory with the documented sidecar/locking rules |
@@ -72,13 +72,13 @@ table) or for SQLite's own C code; otherwise bsqlite is the simpler choice.
 
 ## Requirements
 
-Blood `0.0.23`.
+Blood `0.0.25`.
 
 The package needs these C files, all inside the package:
 
 - `src/c/db_flat.c`: the wrapper bound by `extern service DbFlat`;
 - `src/c/db_sqlite.c`: the single place that includes the SQLite amalgamation with its options;
-- `vendor/sqlite/sqlite3.c` and `vendor/sqlite/sqlite3.h`: SQLite 3.45.1 (see `vendor/sqlite/README.md`).
+- `vendor/sqlite/sqlite3.c` and `vendor/sqlite/sqlite3.h`: SQLite 3.53.3 (see `vendor/sqlite/README.md`).
 
 `package.blood` names the two `.c` files as C sources, the include folder `vendor/sqlite` and the symbols `bsq_*`,
 so there is no separate build step. A user depends on it with `allow_ffi: true` and provides its C service in
@@ -98,7 +98,7 @@ Put this package in a folder named `bloody-sqlite` and create `workspace.blood`:
 ```blood
 Workspace {
     members: [".", "bloody-sqlite"]
-    toolchain: "0.0.23"
+    toolchain: "0.0.25"
 }
 ```
 

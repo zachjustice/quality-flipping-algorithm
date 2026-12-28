@@ -118,3 +118,24 @@ fork changes separately when extending the gate.
 On Darwin arm64 the two example binaries differed with different output
 names. Keeping the basename `example` fixed gave byte-identical binaries
 across independent directories and caches. Both printed `count=3`.
+
+## F1 • Official SQLite pin
+
+Use the [official 3.53.3 amalgamation](https://sqlite.org/releaselog/3_53_3.html)
+to match the Go control and include the WAL reset fix. The release log's
+source ID and SHA3-256 of sqlite3.c matched the extracted source.
+See third_party/bloody-sqlite/vendor/sqlite/README.md for the archive,
+digests, flags and update procedure. Blood 0.0.25 is now pinned in the
+fork workspace. S2 overlays fork.sha256 on the original import checksums
+for the six changed files. The MIT license and bridge remain unchanged.
+
+Run `bash tools/blood-sqlite/checks/F1.sh` on macOS arm64 with Xcode CLI
+tools, both S2 compiler archives, Docker with amd64 emulation and access
+to Docker Hub and Debian packages. It runs S2 on the host and in an
+amd64 bookworm container with clang/lld 16 and QEMU for the compiler.
+Use S2.sh alone for a single native host.
+
+The Blood test queries the linked engine through a disposable connection.
+It failed on the old 3.45.1 engine and separately on a 3.53.3 build with
+TEMP_STORE changed to 2. Retain all seven current options for this step.
+THREADSAFE=0 still requires process-wide serialization until F2.

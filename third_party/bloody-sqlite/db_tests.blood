@@ -75,8 +75,21 @@ priv fn write_broken_checked(db: Db) needs { DbFlat } fails { DbError } {
     db.exec("INSERT INTO n VALUES (-1)")?
 }
 
-test "the SQLite version compiled in is the one vendored" {
+test "linked SQLite matches the pinned release and build options" {
     provide { DbFlat, std.sys.Host } {
+        let t = std.test.TempDir.with_prefix("db")?
+        defer std.test.TempDir.close(move t)?
+        let db = Db.open_edit("${std.test.TempDir.path(t)}/pin.db")?
+        defer db.close()?
+        assert first_text(db, "SELECT sqlite_version()")? == "3.53.3"
+        assert first_text(db, "SELECT sqlite_source_id()")? == "2026-06-26 20:14:12 d4c0e51e4aeb96955b99185ab9cde75c339e2c29c3f3f12428d364a10d782c62"
+        assert first_text(db, "SELECT sqlite_compileoption_used('THREADSAFE=0')")? == "1"
+        assert first_text(db, "SELECT sqlite_compileoption_used('OMIT_LOAD_EXTENSION')")? == "1"
+        assert first_text(db, "SELECT sqlite_compileoption_used('ENABLE_FTS5')")? == "1"
+        assert first_text(db, "SELECT sqlite_compileoption_used('DEFAULT_MEMSTATUS=0')")? == "1"
+        assert first_text(db, "SELECT sqlite_compileoption_used('DQS=0')")? == "1"
+        assert first_text(db, "SELECT sqlite_compileoption_used('TEMP_STORE=1')")? == "1"
+        assert first_text(db, "SELECT sqlite_compileoption_used('OMIT_SHARED_CACHE')")? == "1"
     }
 }
 

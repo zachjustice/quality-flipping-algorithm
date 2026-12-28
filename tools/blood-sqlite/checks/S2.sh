@@ -18,6 +18,14 @@ trap 'rm -rf "$tmp"' EXIT
 mkdir "$tmp/tool"
 tar -xzf "$archive" -C "$tmp/tool"
 
+# Preserve the original import manifest. Override only reviewed fork paths.
+awk 'NR==FNR {fork[$2]=$0; next} {print ($2 in fork ? fork[$2] : $0)}' \
+    tools/blood-sqlite/{fork,upstream}.sha256 > "$tmp/expected"
+compiler=("$tmp/tool/blood")
+if [[ $platform == linux-x86_64 && -x /opt/qfa/qemu-x86_64-static ]]; then
+    compiler=(/opt/qfa/qemu-x86_64-static -cpu max "$tmp/tool/blood")
+fi
+
 verify() (
     # cp -R can preserve a root symlink that find would miss after cd.
     [[ ! -L "$1" ]] || { echo "Refusing symlink root: $1" >&2; exit 1; }
@@ -26,7 +34,7 @@ verify() (
     find . ! -type d ! -type f > "$tmp/special" || exit 1
     [[ ! -s "$tmp/special" && -x tools/check.sh && -x bench/run.sh ]] || exit 1
     find . -type f -print0 | xargs -0 shasum -a 256 | LC_ALL=C sort -k2 > "$tmp/hashes" || exit 1
-    diff -u "$root/tools/blood-sqlite/upstream.sha256" "$tmp/hashes"
+    diff -u "$tmp/expected" "$tmp/hashes"
 )
 
 cp -R third_party/bloody-sqlite "$tmp/driver"
@@ -53,11 +61,11 @@ for run in driver repeat; do
     export XDG_CACHE_HOME="$HOME/.cache" BLOOD_CACHE_DIR="$HOME/blood"
     mkdir -p "$HOME" "$TMPDIR"
     if [[ $run == driver ]]; then
-        "$tmp/tool/blood" check
-        "$tmp/tool/blood" test 2>&1 | tee "$tmp/tests"
+        "${compiler[@]}" check
+        "${compiler[@]}" test 2>&1 | tee "$tmp/tests"
         grep -Fxq 'ok listed=0 picked=22 executed=22 passed=22 failed=0 skipped=0 refused=0' "$tmp/tests"
     fi
-    "$tmp/tool/blood" build bloody_sqlite.example.main -o "$HOME/example"
+    "${compiler[@]}" build bloody_sqlite.example.main -o "$HOME/example"
     "$HOME/example" > "$tmp/$run.out"
     cmp example/expected.txt "$tmp/$run.out"
 done
