@@ -34,7 +34,9 @@ CPUWeight=50
 ExecStart=/opt/flip/bin/flip scorer
 Restart=on-failure
 RestartSec=5s
-# SIGTERM cancels a cycle in progress, which publishes nothing.
+# Let flip scorer cancel the cycle before it kills flip-score. A SIGTERM
+# sent to both can look like a worker failure and replace a ready generation.
+KillMode=mixed
 TimeoutStopSec=15s
 UMask=0027
 
