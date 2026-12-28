@@ -125,6 +125,10 @@ func dirExists(path string) bool {
 // variables isolatedEnvVars drops and StripANSI keep a developer's shell from
 // changing a result if its output ever gains styling.
 func (w *Workdir) Env(apiBase string, now float64) []string {
+	// An empty FLIP_API_BASE selects the public Wiki in flip.
+	if apiBase == "" {
+		apiBase = OfflineAPIBase
+	}
 	env := filterEnv(os.Environ(), isolatedEnvVars)
 	env = append(env,
 		"FLIP_API_BASE="+apiBase,
@@ -140,6 +144,7 @@ func (w *Workdir) Env(apiBase string, now float64) []string {
 // isolatedEnvVars are dropped from the inherited environment so the suite's
 // result never depends on the developer's shell. See Env.
 var isolatedEnvVars = []string{
+	"FLIP_API_BASE",
 	"FORCE_COLOR", "CLICOLOR_FORCE", "CLICOLOR", "COLORTERM",
 	// The retired local mode's selector makes `flip web` refuse to start, so
 	// never let a developer's leftover export fail an unrelated compiled-server

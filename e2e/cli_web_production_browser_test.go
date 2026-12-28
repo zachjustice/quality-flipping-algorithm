@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/zachjustice/quality-flipping-algorithm/e2e/harness"
 	"github.com/zachjustice/quality-flipping-algorithm/e2e/harness/hermetic"
 )
 
@@ -151,6 +152,9 @@ func launchQA(t *testing.T, qaBin string, qaArgs []string, events string) (qaEve
 		return qaEvent{}, diagnostics, err
 	}
 	qa := exec.Command(qaBin, qaArgs...)
+	// The compiled QA launcher inherits its market source for manual and load
+	// runs. These journeys require an unavailable market from the first tick.
+	qa.Env = withEnv(os.Environ(), "FLIP_API_BASE", harness.OfflineAPIBase)
 	qa.Stderr = diagnostics
 	stdout, err := qa.StdoutPipe()
 	if err != nil {
