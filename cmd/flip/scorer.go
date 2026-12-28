@@ -183,10 +183,14 @@ func (s *scorer) run(ctx context.Context) error {
 	}
 }
 
-// publishCycle runs and publishes generation number, reporting stopped for a
-// cycle cut short by shutdown, which it does not publish. It keeps the
-// Generation out of run, which outlives every cycle.
+// publishCycle runs and publishes generation number unless shutdown prevents
+// or interrupts the cycle. It keeps the Generation out of run, which outlives
+// every cycle.
 func (s *scorer) publishCycle(ctx context.Context, number uint64) (stopped bool) {
+	// A pending tick can win run's select even after ctx.Done closes.
+	if ctx.Err() != nil {
+		return true
+	}
 	g := s.market.Cycle(ctx, number, s.tiers)
 	if g.Err != nil && ctx.Err() != nil {
 		// The cycle failed because the scorer is stopping, which says

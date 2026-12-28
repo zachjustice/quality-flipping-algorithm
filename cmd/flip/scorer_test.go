@@ -230,6 +230,36 @@ func TestScorerContinuesFromTheHighestPublishedNumber(t *testing.T) {
 	defer logMu.Unlock()
 }
 
+type finishingCycle struct {
+	stop  context.CancelFunc
+	calls int
+}
+
+func (f *finishingCycle) Cycle(_ context.Context, number uint64, _ []int) snapshot.Generation {
+	f.calls++
+	f.stop()
+	return snapshot.Generation{Number: number}
+}
+
+func TestScorerPublishesCompletedCycleButSkipsQueuedTickOnShutdown(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	market := &finishingCycle{stop: cancel}
+	s := &scorer{market: market, dir: t.TempDir(), logf: t.Logf}
+
+	s.publishCycle(ctx, 1)
+	// Exercise the case where run selects the pending tick over ctx.Done.
+	if !s.publishCycle(ctx, 2) {
+		t.Error("scorer kept running after shutdown")
+	}
+	if market.calls != 1 {
+		t.Errorf("started %d cycles, want only the one in progress at shutdown", market.calls)
+	}
+	if g, err := snapshot.LoadGeneration(s.dir); err != nil || g.Number != 1 || g.Err != nil {
+		t.Errorf("current generation = %d %v, %v; want completed generation 1", g.Number, g.Err, err)
+	}
+}
+
 // A cycle cut short by shutdown is not a failed market: publishing it would
 // make Recommendations unavailable for as long as the restart takes.
 func TestScorerPublishesNothingForACycleCutShortByShutdown(t *testing.T) {
