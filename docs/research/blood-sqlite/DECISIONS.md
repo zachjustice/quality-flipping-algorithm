@@ -20,3 +20,68 @@ CGO_ENABLED=1 CC=x86_64-linux-gnu-gcc GOOS=linux GOARCH=amd64 go build -o smoke 
 ```
 
 Copy smoke and libsmoke.so to /work in an amd64 bookworm container, make smoke executable and run ./smoke there. This exercises the actual amd64 application under emulation. Native Linux performance and thread behavior remain open. The v59 DDL also passed probe.c with FKs enabled, while probe.py reported unsupported on v59 with the pure-Blood engine.
+
+## S1 • Go to Blood boundary
+
+Run `bash tools/blood-sqlite/checks/S1.sh` from the root on Darwin arm64
+with Xcode command line tools and local Docker with amd64 emulation.
+The full gate requires both targets and fails on Linux because it cannot
+run the macOS probe there. For a separate native diagnostic on Linux amd64,
+run `bash tools/blood-sqlite/checks/S1.sh --linux-only` on a v3 builder
+with clang/lld 16, binutils and a C compiler.
+
+Both commands rebuild the pinned spike with two extra test exports and run
+its original Go client before the extended probe. Install the README tools,
+nm and diff. Allow GitHub for uncached archives and Docker Hub and Debian
+for the containers.
+
+Use a CGO-enabled executable and a private, release-matched Blood shared
+library in the same trusted directory. Build with Blood 0.0.25,
+`BLOOD_CPU=generic`, `--release --cdylib --emit-header` and Go 1.26.12.
+The original absolute build rpath is unsuitable for packaging. Link via
+`-L` and `-l` with an executable-relative search path. The relocated pair
+worked from another working directory with search overrides unset. Hiding
+the library produced a loader error before main on both platforms.
+
+- Darwin arm64 used Apple clang 21.0.0, install name `@rpath/libsmoke.dylib`
+  and rpath `@loader_path`.
+- Debian bookworm amd64 used clang/lld 16, ELF RUNPATH `$ORIGIN` and
+  `libsmoke.so`. The emulated Go compiler failed during GC, so Linux arm64
+  Go and GCC 12.2 cross-linked the amd64 clients. Only the Blood compiler
+  needed QEMU `-cpu max`. The pair imports through GLIBC_2.34 and depends
+  on libc, libm and the ELF loader. The executable declares x86-64-baseline.
+  The library has no ISA note. The release probe also passed under
+  `qemu-x86_64-static -cpu qemu64`. This covers only the executed paths.
+  Verify the final Ubuntu 24.04 build separately.
+- Both libraries exported exactly `qfa_roundtrip`, test-only `qfa_echo` and
+  `qfa_slice`, `blood_thread_enter`, `blood_thread_leave`,
+  `blood_last_trap_code`, `blood_last_trap_msg` and `blood_cdylib_last_trap`.
+  SQLite symbols stayed private. Use a unique ABI-versioned library name
+  for packaging. A generic name could resolve to another installed copy.
+
+Keep entry, call, immediate trap inspection and leave in one C shim.
+Check entry status and copy any diagnostic before leaving. Zero alone is
+ambiguous. A null one-byte slice returned zero with assertion trap 9, which
+survived 300 successful round trips on three other locked OS threads.
+A valid empty slice cleared it and re-entry succeeded. Sixteen additional
+pthreads each entered and left twice and joined. This exercises thread exit
+without proving arena reclamation. A mutex covered every concurrent SQLite
+operation from open through close because this wrapper has THREADSAFE=0
+and shared error state. Keep that restriction until F2.
+
+Serial echo cost in ns per call, median of five rotating-order runs of
+200,000 checked calls after 10,000 warmups per mode. Each loop sums the same
+integer sequence and checks trap status after each export. The C loops
+cross cgo once per run. The last column subtracts the two per-call medians.
+
+| Target | C, enter once | C, enter/leave each | Go, enter/leave each | Added Go crossing |
+|---|---:|---:|---:|---:|
+| Darwin 25.6 arm64 | 3.06 | 11.50 | 29.49 | 17.99 |
+| Darwin 25.6 arm64, repeat | 3.57 | 12.70 | 37.19 | 24.49 |
+| Linux amd64 under Docker emulation | 37.92 | 125.54 | 299.54 | 174.00 |
+| Linux amd64 under Docker emulation, repeat | 37.60 | 125.55 | 300.09 | 174.54 |
+
+These measurements exclude SQLite, locking, allocation and row decoding.
+The Go loop ranged from 27.70 to 52.55 ns on this Mac across both runs. Linux timings are
+emulator observations only. Native Linux thread behavior and performance
+remain unverified. Measure real rows before deciding batch sizes.
