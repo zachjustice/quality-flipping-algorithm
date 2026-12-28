@@ -330,23 +330,33 @@ The e2e corpus has 52 items. `-wiki DIR` serves a larger corpus in
 `testdata/wiki`'s layout. `-market-db FILE` seeds eight days of that file's
 `five_minute` history, shifted to now. Build the corpus from the same
 machine's Wiki cache (`tools/capture -from-cache`, below) so the two stay
-aligned. To approximate the host's one vCPU and memory limit, wrap the binary,
-which runs both processes. `tools/qa` looks for `<bin>/../web/dist`, so the
-wrapper's directory must sit beside `bin/`:
+aligned. For a local Blood run, build the worker as in [Running](#running)
+and give each process the service's Go memory settings. `tools/qa` looks
+for `<bin>/../web/dist`, so keep the wrapper's directory beside `bin/`.
 
 ```sh
 # from the repository root
 mkdir -p onecpu
-printf '#!/bin/sh\nGOMAXPROCS=1 GOMEMLIMIT=430MiB exec %s/bin/flip "$@"\n' "$PWD" > onecpu/flip
+cat > onecpu/flip <<'SH'
+#!/bin/sh
+export GOMAXPROCS=1
+case "$1" in
+  scorer) export GOMEMLIMIT=320MiB GOGC=50 ;;
+  web) export GOMEMLIMIT=430MiB ;;
+esac
+exec "$(dirname "$0")/../bin/flip" "$@"
+SH
 chmod +x onecpu/flip
 cd e2e
-go run ./tools/load -bin "$PWD/../onecpu/flip" \
+FLIP_BLOOD_SCORER="$PWD/../bin/flip-score" go run ./tools/load \
+  -bin "$PWD/../onecpu/flip" -config tools/perfhost/operator-config.yaml \
   -wiki /path/to/corpus -market-db /path/to/market.db -out load-scale.md
 ```
 
-Remove `onecpu/` afterward. On a fast multi-core Mac the wrapper reproduces
-neither production's CPU speed nor its memory pressure, since nothing swaps.
-Use the container below.
+Remove `onecpu/` afterward. Run with `FLIP_BLOOD_SCORER` unset for a Go
+comparison. The wrapper sets `GOMAXPROCS=1` independently for the web and
+scorer processes. They can still run on different cores. CPU speed and
+memory pressure can differ from production.
 
 - The first cycle against a seeded `market.db` builds the hourly rollup for
   all 168 hours, so its Prefilter stage is several times slower than later
