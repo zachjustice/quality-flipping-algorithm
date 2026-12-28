@@ -12,6 +12,8 @@ import zipfile
 
 
 MAX_BYTES = 256 * 1024 * 1024
+EXECUTABLES = {"bin/flip", "bin/flip-score"}
+REQUIRED = EXECUTABLES | {"COMMIT", "bin/flip-score.NOTICES", "web/dist/index.html"}
 
 
 def require(condition, message):
@@ -72,15 +74,15 @@ def application(archive, commit, release):
             if name == "COMMIT":
                 require(source.read(item) == (commit + "\n").encode(), "incorrect application revision")
                 continue
-            require(name == "bin/flip" or name.startswith("web/dist/"), "unexpected application path")
-            if name in ("bin/flip", "web/dist/index.html"):
+            require(name in REQUIRED or name.startswith("web/dist/"), "unexpected application path")
+            if name in REQUIRED:
                 require(item.file_size > 0, "empty application file")
             member = tarfile.TarInfo(name)
             member.size = item.file_size
-            member.mode = 0o755 if name == "bin/flip" else 0o644
+            member.mode = 0o755 if name in EXECUTABLES else 0o644
             with source.open(item) as stream:
                 release.addfile(member, stream)
-    require({"COMMIT", "bin/flip", "web/dist/index.html"} <= seen, "incomplete application")
+    require(REQUIRED <= seen, "incomplete application")
 
 
 def assemble(directory):

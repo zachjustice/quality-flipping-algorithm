@@ -13,9 +13,9 @@
 # deploy costs a restart, a skipped one leaves a change undeployed.
 #
 # What ships is what release.yml puts in the release: the website, go modules,
-# Caddyfile, its pin, units and user and directory declarations, and the source input to the one binary it
-# builds. Tests and notes beside them do not reach the host. Derive the Go
-# package closure instead of treating all of internal/ and cmd/ as shipped:
+# Caddyfile, its pin, units and user and directory declarations, and the inputs
+# to the Go and Blood executables. Derive the Go package closure instead
+# of treating all of internal/ and cmd/ as shipped:
 # research commands share that tree but are not present in bin/flip.
 set -Eeuo pipefail
 # Exit 1 is reserved for a successful comparison that found no changes.
@@ -71,6 +71,9 @@ is_shipped_path() {
   local path="$1"
   case "$path" in
     go.mod|go.sum|deploy/Caddyfile|deploy/validate-caddy.sh|deploy/systemd/*|deploy/sysusers.d/*|deploy/tmpfiles.d/*) return 0 ;;
+    internal/bloodscore/worker/*_tests.blood|internal/bloodscore/worker/*_spec.blood|internal/bloodscore/worker/tests.blood) return 1 ;;
+    internal/bloodscore/worker/*.blood|internal/bloodscore/worker/package.lock|deploy/build-scorer.sh) return 0 ;;
+    internal/bloodscore/worker/NOTICE|internal/bloodscore/worker/GO-LICENSE) return 0 ;;
     web/tests/*|web/*.test.*|web/**/*.test.*) return 1 ;;
     # Markdown under web/public is copied to web/dist by Vite. Other Markdown
     # under web is documentation and does not reach the release.

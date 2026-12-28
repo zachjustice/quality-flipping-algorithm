@@ -70,6 +70,82 @@ func TestRemoteMemoryReadsBothUnits(t *testing.T) {
 	}
 }
 
+// Exercise the host script as well as the parser. The parent processes and
+// resident worker fit under the gate; the worker's swap pushes them over.
+func TestRemoteMemoryCountsLiveScorerChildren(t *testing.T) {
+	const probes = `
+systemctl() {
+  case "$*" in
+    *MainPID*flip-web*) echo 101 ;;
+    *MainPID*flip-scorer*) echo 202 ;;
+    *ControlGroup*flip-scorer*) echo /scorer ;;
+    *InvocationID*flip-scorer*) echo abc ;;
+  esac
+}
+pgrep() {
+  [ "$1" = -P ] && [ "$2" = 202 ] || return 2
+  case "$mode" in
+    idle) return 1 ;;
+    failed) return 2 ;;
+    *) echo 303 ;;
+  esac
+}
+cat() {
+  case "$1" in
+    /proc/101/status) printf 'VmRSS: 200000 kB\nVmSwap: 1000 kB\n' ;;
+    /proc/202/status) printf 'VmRSS: 300000 kB\nVmSwap: 2000 kB\n' ;;
+    /proc/303/status)
+      case "$mode" in
+        scoring) printf 'VmRSS: 21000 kB\nVmSwap: 300 kB\n' ;;
+        zombie) printf 'State:\tZ (zombie)\n' ;;
+        incomplete) printf 'State:\tS (sleeping)\n' ;;
+        *) return 1 ;;
+      esac ;;
+    /sys/fs/cgroup/scorer/cpu.stat) echo 'usage_usec 9000' ;;
+  esac
+}
+stat() {
+  [ "$mode" = gone ] || return 0
+  echo 'stat: No such file or directory' >&2
+  return 1
+}
+`
+	for _, mode := range []string{"scoring", "idle", "gone", "zombie", "incomplete", "denied", "failed"} {
+		t.Run(mode, func(t *testing.T) {
+			r := &remote{run: func(script string) (string, error) {
+				cmd := exec.Command("sh", "-c", probes+script)
+				cmd.Env = append(os.Environ(), "mode="+mode)
+				out, err := cmd.Output()
+				return string(out), err
+			}}
+			m, err := r.memory()
+			switch mode {
+			case "incomplete", "denied", "failed":
+				if err == nil || errors.Is(err, errUnitRestarting) || errors.Is(err, errUnitExited) {
+					t.Fatalf("memory = %+v, %v, want an ordinary read error", m, err)
+				}
+				return
+			case "scoring":
+				if err != nil || m.Scorer != (processMemory{KiB: 321000, SwapKiB: 2300}) {
+					t.Fatalf("memory = %+v, %v, want worker resident and swap charged to scorer", m, err)
+				}
+				run := baseline()
+				run.RSS[1] = withAt(m, 350*s, "")
+				if g := gateNamed(t, evaluate(run).Gates, gateMemoryPeak); g.Verdict != verdictFail {
+					t.Errorf("peak gate = %+v, want FAIL", g)
+				}
+			default:
+				if err != nil || m.total() != 503000 {
+					t.Fatalf("memory = %+v, %v, want both parents without a worker", m, err)
+				}
+			}
+			if m.CPU == nil || m.CPU.Scorer.Usec != 9000 {
+				t.Errorf("CPU = %+v, want scorer cgroup time", m.CPU)
+			}
+		})
+	}
+}
+
 // TestRemoteMemorySaysWhenAUnitIsRestarting: a unit with no main process
 // while systemd stops or starts it, or holds a job for it, is restarting;
 // one simply inactive or failed is not.

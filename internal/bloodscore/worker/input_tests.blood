@@ -1,0 +1,83 @@
+namespace scoring
+
+priv fn words(values: [f64]) -> std.bytes.Bytes {
+    let b = std.bytes.Bytes.new()
+    for x in values { b.push_u64_le(x.to_bits()) }
+    b
+}
+
+test "count must be integral and backed by enough remaining bytes" {
+    provide { std.sys.Stdio.Capture } {
+        let b = words([1.0, 2.0, 0.0, 0.0, 3.0])
+        let input = Input { data: b }
+        let truncated: Option<Item> = try read_item(mut input)
+        assert truncated.is_none()
+
+        let invalid = words([1.0, 0.0, 1.5, 60.0, 0.5, 0.5, 0.0])
+        input = Input { data: invalid }
+        let fractional: Option<Batch> = try batch(mut input, .Aarch64)
+        assert fractional.is_none()
+    }
+}
+
+priv fn many_items(n: u64) -> std.bytes.Bytes {
+    let b = words([1.0, 0.0, 128.0])
+    let tier = words([60.0, 0.5, 0.5])
+    for _ in 0..128 { b.push_bytes(tier.view_of()) }
+    b.push_u64_le(n.to_f64().to_bits())
+    for i in 0..n {
+        let item = words([(i + 1).to_f64(), 2.0, 0.0, 0.0, 0.0, 0.0, 0.0])
+        b.push_bytes(item.view_of())
+    }
+    b
+}
+
+test "item and tier count bound allows the last complete batch" {
+    provide { std.sys.Stdio.Capture } {
+        let input = Input { data: many_items(2048) }
+        assert batch(mut input, .Aarch64)?.items == 2048
+        input = Input { data: many_items(2049) }
+        let too_many: Option<Batch> = try batch(mut input, .Aarch64)
+        assert too_many.is_none()
+    }
+}
+
+test "a binary64 word may straddle two pipe reads at any byte" {
+    let bytes = words([3.0, -8765.4321])
+    for split in 9..16 {
+        provide { std.sys.Stdio.Capture } {
+            let input = Input {}
+            input.data.push_bytes(bytes.view_of()[0..split])
+            std.sys.Stdio.Capture.feed(bytes.view_of()[split..16])
+            assert word(mut input)? == 3.0
+            assert word(mut input)? == -8765.4321
+            finish(mut input)?
+        }
+    }
+}
+
+test "premature EOF and one extra byte in the next chunk fail" {
+    provide { std.sys.Stdio.Capture } {
+        let input = Input {}
+        std.sys.Stdio.Capture.feed_text("partial")
+        let partial: Option<f64> = try word(mut input)
+        assert partial.is_none()
+        input = Input { data: words([7.0]) }
+        assert word(mut input)? == 7.0
+        std.sys.Stdio.Capture.feed_text("x")
+        let extra: Option<()> = try finish(mut input)
+        assert extra.is_none()
+    }
+}
+
+test "read budget applies across chunks and allows the last complete word" {
+    provide { std.sys.Stdio.Capture } {
+        let input = Input { base: MAX_REQUEST - 8 }
+        let bytes = words([1.0, 2.0])
+        std.sys.Stdio.Capture.feed(bytes.view_of())
+        assert word(mut input)? == 1.0
+        let excess: Option<f64> = try word(mut input)
+        assert excess.is_none()
+        assert std.sys.Stdio.Capture.stdin_left() == 8
+    }
+}

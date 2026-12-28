@@ -1,0 +1,14 @@
+flip-score
+
+The decay functions in decay.blood are adapted from Go 1.26.12,
+src/math/{pow.go,exp_arm64.s,exp_amd64.s,log.go,log_amd64.s}.
+Copyright 2009, 2010, 2017 The Go Authors. All rights reserved.
+
+The log constants and polynomial derive from FreeBSD libmsun.
+
+Copyright (C) 1993 by Sun Microsystems, Inc. All rights reserved.
+
+Developed at SunPro, a Sun Microsystems, Inc. business.
+Permission to use, copy, modify, and distribute this
+software is freely granted, provided that this notice
+is preserved.

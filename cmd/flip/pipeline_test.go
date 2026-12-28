@@ -15,6 +15,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/zachjustice/quality-flipping-algorithm/internal/bloodscore"
 	"github.com/zachjustice/quality-flipping-algorithm/internal/config"
 	"github.com/zachjustice/quality-flipping-algorithm/internal/evaluate"
 	"github.com/zachjustice/quality-flipping-algorithm/internal/series"
@@ -605,4 +606,43 @@ func TestProductionScorerEvaluatesTheControl(t *testing.T) {
 	if !experimentDiffers {
 		t.Error("the relative-touch experiment prices every item exactly as the control; this fixture cannot tell them apart")
 	}
+}
+
+// BenchmarkMarketScoring times all default tiers from the same synthetic
+// histories. Each Blood iteration includes process startup, both pipes and
+// validation. Fetch and publication are common to both paths and excluded.
+func BenchmarkMarketScoring(b *testing.B) {
+	cfg := config.Default()
+	in := &snapshot.Inputs{Now: tickNow, Series: make(map[int64]snapshot.Series)}
+	for id := int64(1); id <= 1024; id++ {
+		price := float64(1000 + id*29)
+		m := evaluate.PrefilterMeasurement{ID: id, Limit: int64(5_000_000 / price)}
+		in.Measurements = append(in.Measurements, m)
+		in.Series[id] = syntheticSeries(id, price)
+	}
+	in.Listed = in.Measurements
+	run := func(b *testing.B, worker *bloodscore.Worker) {
+		market := marketScorer{
+			cfg: &cfg, blood: worker,
+			fetch: func(context.Context) (*snapshot.Inputs, error) { return in, nil },
+		}
+		for b.Loop() {
+			g := market.Cycle(b.Context(), 1, cfg.TradeHorizonMinutes)
+			if g.Err != nil {
+				b.Fatal(g.Err)
+			}
+		}
+	}
+	b.Run("Go", func(b *testing.B) { run(b, nil) })
+	b.Run("Blood", func(b *testing.B) {
+		path := os.Getenv("FLIP_BLOOD_SCORER")
+		if path == "" {
+			b.Skip("set FLIP_BLOOD_SCORER to benchmark Blood")
+		}
+		worker, err := bloodscore.New(path)
+		if err != nil {
+			b.Fatal(err)
+		}
+		run(b, worker)
+	})
 }

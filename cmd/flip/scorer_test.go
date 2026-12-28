@@ -17,8 +17,10 @@ import (
 	"time"
 	"weak"
 
+	"github.com/zachjustice/quality-flipping-algorithm/internal/bloodscore"
 	"github.com/zachjustice/quality-flipping-algorithm/internal/config"
 	"github.com/zachjustice/quality-flipping-algorithm/internal/evaluate"
+	"github.com/zachjustice/quality-flipping-algorithm/internal/series"
 	"github.com/zachjustice/quality-flipping-algorithm/internal/snapshot"
 )
 
@@ -228,6 +230,36 @@ func TestScorerContinuesFromTheHighestPublishedNumber(t *testing.T) {
 	defer logMu.Unlock()
 }
 
+type finishingCycle struct {
+	stop  context.CancelFunc
+	calls int
+}
+
+func (f *finishingCycle) Cycle(_ context.Context, number uint64, _ []int) snapshot.Generation {
+	f.calls++
+	f.stop()
+	return snapshot.Generation{Number: number}
+}
+
+func TestScorerPublishesCompletedCycleButSkipsQueuedTickOnShutdown(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	market := &finishingCycle{stop: cancel}
+	s := &scorer{market: market, dir: t.TempDir(), logf: t.Logf}
+
+	s.publishCycle(ctx, 1)
+	// Exercise the case where run selects the pending tick over ctx.Done.
+	if !s.publishCycle(ctx, 2) {
+		t.Error("scorer kept running after shutdown")
+	}
+	if market.calls != 1 {
+		t.Errorf("started %d cycles, want only the one in progress at shutdown", market.calls)
+	}
+	if g, err := snapshot.LoadGeneration(s.dir); err != nil || g.Number != 1 || g.Err != nil {
+		t.Errorf("current generation = %d %v, %v; want completed generation 1", g.Number, g.Err, err)
+	}
+}
+
 // A cycle cut short by shutdown is not a failed market: publishing it would
 // make Recommendations unavailable for as long as the restart takes.
 func TestScorerPublishesNothingForACycleCutShortByShutdown(t *testing.T) {
@@ -391,4 +423,34 @@ func TestScorerKeepsCurrentGenerationAfterOversizedMarketUpdates(t *testing.T) {
 	cycle(2, "/timeseries", 1)
 	cycle(3, "/latest", 1)
 	cycle(4, "", 4)
+}
+
+func TestScorerKeepsCurrentGenerationAfterOversizedBloodRequest(t *testing.T) {
+	cfg, in := tickConfig(), tickInputs(t)
+	market := &marketScorer{cfg: cfg, fetch: func(context.Context) (*snapshot.Inputs, error) { return in, nil }}
+	s := &scorer{dir: t.TempDir(), tiers: cfg.TradeHorizonMinutes, market: market, logf: t.Logf}
+	s.publishCycle(t.Context(), 1)
+
+	// This history is too large to send. Refusing it must leave both
+	// the readable file and the highest published number unchanged.
+	path := filepath.Join(t.TempDir(), "flip-score")
+	if err := os.WriteFile(path, []byte("#!/bin/sh\nexit 1\n"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	worker, err := bloodscore.New(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	market.blood = worker
+	buckets := make([]float64, 65_537)
+	in.Series[in.Measurements[0].ID] = snapshot.Series{S1h: series.New(0, 3600, buckets, buckets, buckets, buckets)}
+	if s.publishCycle(t.Context(), 2) {
+		t.Fatal("refusing the oversized request stopped the scheduler")
+	}
+	if g, err := snapshot.LoadGeneration(s.dir); err != nil || g.Number != 1 || g.Err != nil {
+		t.Fatalf("current generation %d: %v, %v", g.Number, g.Err, err)
+	}
+	if n, err := snapshot.LastPublished(s.dir); err != nil || n != 1 {
+		t.Fatalf("published generation %d: %v", n, err)
+	}
 }

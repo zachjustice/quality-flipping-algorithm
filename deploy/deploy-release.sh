@@ -815,6 +815,12 @@ main() {
   STAGING="$(mktemp -d "$RELEASES/.incoming.XXXXXX")"
   tar -xzf "$UPLOAD/release.tar.gz" -C "$STAGING" --no-same-owner
   [[ -x "$STAGING/bin/flip" ]] || fail "the release has no executable bin/flip"
+  [[ -f "$STAGING/bin/flip-score" && ! -L "$STAGING/bin/flip-score" &&
+    -s "$STAGING/bin/flip-score" && -x "$STAGING/bin/flip-score" ]] ||
+    fail "the release has no executable bin/flip-score"
+  [[ -f "$STAGING/bin/flip-score.NOTICES" && ! -L "$STAGING/bin/flip-score.NOTICES" &&
+    -s "$STAGING/bin/flip-score.NOTICES" ]] ||
+    fail "the release has no bin/flip-score.NOTICES"
   [[ -d "$STAGING/web/dist" ]] || fail "the release has no web/dist"
   [[ -f "$STAGING/deploy/Caddyfile" && -f "$STAGING/deploy/validate-caddy.sh" ]] ||
     fail "the release has no deploy/Caddyfile and deploy/validate-caddy.sh"
@@ -850,9 +856,11 @@ main() {
     if [[ ! -f "$release/.previous-release" ]]; then
       mv "$STAGING/.previous-release" "$release/.previous-release"
     fi
-    # Even a retry of the same commit needs a new generation directory. Keep
-    # the old process's path intact while replacing only its next-start unit
-    # files; its binary and web assets are already this commit's.
+    # A retry keeps the running Go binary and web assets. Restore the worker
+    # atomically in case its absence caused this retry.
+    mv -f "$STAGING/bin/flip-score.NOTICES" "$STAGING/bin/flip-score" "$release/bin/" ||
+      fail "could not install the retry's bin/flip-score"
+    # Keep the old process's generation directory intact until restart.
     if [[ -f "$release/deploy/.isolated-generation-dir" ]]; then
       REPLACED_GENERATION_DIR="$(cat "$release/deploy/.isolated-generation-dir")"
     fi

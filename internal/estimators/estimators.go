@@ -307,8 +307,8 @@ func VWQuantile(prices, weights []float64, q float64) float64 {
 // fit is degenerate (all p_lag identical — the reference's
 // np.linalg.lstsq-based fit would fall back to a different, non-comparable
 // minimum-norm solution here, so this port treats it as "no answer" rather
-// than reproduce SVD pseudo-inverse behaviour), or the fitted β is not in
-// the mean-reverting range (-1, 0).
+// than reproduce SVD pseudo-inverse behaviour), or the fitted retention 1+β
+// falls outside the open interval (0, 1).
 //
 // This solves a two-column design matrix as a closed-form OLS on two
 // variables, mathematically identical to a general least-squares solve
@@ -338,10 +338,12 @@ func OUHalfLife(mid []float64, bucketHours float64) (float64, bool) {
 		return 0, false
 	}
 	beta := (nf*sxy - sx*sy) / denom
-	if beta >= 0 || beta <= -1 {
+	// Even a negative β can round 1+β to one, making the log zero.
+	retention := 1 + beta
+	if !(retention > 0 && retention < 1) {
 		return 0, false
 	}
-	return -math.Log(2) / math.Log(1+beta) * bucketHours, true
+	return -math.Log(2) / math.Log(retention) * bucketHours, true
 }
 
 // EffectiveSampleSize is the Kish effective sample size: (Σw)² / Σw². 0 for

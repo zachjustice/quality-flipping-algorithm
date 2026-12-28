@@ -1,0 +1,146 @@
+namespace scoring
+
+// Quote inputs stay fixed through sizing. A later portfolio cap changes
+// units and profit while retaining the original order's slot time.
+pub struct Quote {
+    plan: Plan, net: f64, tier: Tier, flow: f64, legs: Curves, arch: Arithmetic,
+    qty: i64 = 0, considered: u64 = 0,
+    fill: At = At {}, sale: At = At {},
+}
+
+priv fn volume(s: Series, level: i64, bid: bool, ctx: ScoringContext) -> f64 {
+    let values: Vec<f64> = []
+    let weights: Vec<f64> = []
+    let total = 0.0
+    for i in 0..s.bid.len() {
+        let hit = if bid { s.bid[i] <= level.to_f64() } else { s.ask[i] >= level.to_f64() }
+        let v = if bid { s.bid_vol[i] } else { s.ask_vol[i] }
+        if hit && v >= 1.0 {
+            let w = decay_weight(s.start + i.to_f64() * s.bucket, ctx.now, 4.0, ctx.arch)
+            values.push(v)
+            weights.push(w)
+            total += w
+        }
+    }
+    if total <= 0.0 { return 0.0 }
+    let width = 5.0 / 60.0
+    let r = std.f64.pow(0.5, width / 4.0)
+    let grid = (1.0 - std.f64.pow(r, 288.0)) / (1.0 - r)
+    vw_quantile(values, weights, 0.25) * (total / grid)
+}
+
+priv fn profit(q: Quote, qty: f64) -> f64 {
+    let units = filled(q.legs.buy, qty)
+    let sold = std.f64.min(units, filled(q.legs.sell, units))
+    let reached = mul_add(q.arch, sold, q.net, (units - sold) * -0.0127 * q.plan.buy.to_f64())
+    let never = units * (-0.0245 * q.plan.buy.to_f64())
+    let p = q.legs.sell.lcb
+    q.legs.buy.lcb * mul_add(q.arch, p, reached, (1.0 - p) * never)
+}
+
+priv fn leg_time(arch: Arithmetic, p: f64, median: f64, deadline: f64) -> f64 {
+    let used = if median > 0.0 { median } else { deadline }
+    mul_add(arch, 1.0 - p, deadline, p * used)
+}
+
+priv fn rate(q: Quote, qty: i64, fill: At) -> f64 {
+    // Only the first sell touch is charged. Sell completion is diagnostic.
+    let cost = leg_time(q.arch, q.legs.buy.lcb, fill.fill_h, q.tier.horizon) +
+        leg_time(q.arch, q.legs.sell.lcb, q.legs.sell.wait_h, q.tier.sell_window)
+    if cost > 0.0 { profit(q, qty.to_f64()) / cost } else { 0.0 }
+}
+
+priv fn size_order(mut q: Quote, limit: i64) -> f64 {
+    let top = std.f64.min(std.f64.max(q.legs.buy.capacity * 2.0, q.flow), limit.to_f64())
+    if top < 1.0 { return 0.0 }
+    let ceiling = std.f64.ceil(top).to_i64()
+    let size: i64 = 1
+    let best = 0.0
+    let feasible = false
+    loop {
+        q.considered += 1
+        let units = filled(q.legs.buy, size.to_f64())
+        let fill = at_size(q.legs.buy, size)
+        let ok = units >= 1.0
+        let score = rate(q, size, fill)
+        if (!feasible || ok) && (q.qty == 0 || (ok && !feasible) || score > mul_add(q.arch, std.f64.abs(best), 0.02, best)) {
+            best = score
+            feasible = ok
+            q.qty = size
+            q.fill = fill
+        }
+        if size == ceiling { break }
+        size = std.num.min(ceiling, std.f64.ceil(size.to_f64() * 1.25).to_i64())
+    }
+    // Sell completion never affects the score. Only the winner needs it.
+    let bought = filled(q.legs.buy, q.qty.to_f64())
+    q.sale = at_size(q.legs.sell, std.f64.ceil(bought).to_i64())
+    best
+}
+
+@derive(Copy)
+priv struct Candidate { plan: Plan, net: f64, flow_per_bucket: f64 }
+
+pub struct MarketFacts {
+    stats: Stats,
+    priv raw: Series,
+    priv hourly: Series,
+    priv candidates: Vec<Candidate>,
+}
+
+priv fn lookback(raw: Series, now: f64) -> Series {
+    // Go clips inclusive endpoints to whole seconds before slicing.
+    let cutoff = (now - 86400.0).to_i64().to_f64()
+    let end = now.to_i64().to_f64()
+    let n = raw.bid.len()
+    let first: u64 = 0
+    let stop = n
+    while first < n && raw.start + first.to_f64() * raw.bucket < cutoff { first += 1 }
+    while stop > first && raw.start + (stop - 1).to_f64() * raw.bucket > end { stop -= 1 }
+    Series {
+        start: raw.start + first.to_f64() * raw.bucket, bucket: raw.bucket,
+        bid: raw.bid.slice(first, stop), ask: raw.ask.slice(first, stop),
+        bid_vol: raw.bid_vol.slice(first, stop), ask_vol: raw.ask_vol.slice(first, stop),
+    }
+}
+
+// Quantiles, cleaned histories, flow per bucket, OU, and hourly drift
+// depend on the history only. Each tier prices its own windows below.
+pub fn prepare(item: Item, ctx: ScoringContext) -> MarketFacts fails { std.Overflow } {
+    let raw = lookback(item.five, ctx.now)
+    let five = clean(raw)
+    let hourly = clean(item.hourly)
+    let facts = stats(five, item.hourly, hourly, ctx)?
+    let candidates: Vec<Candidate> = []
+    for plan in plans(five, ctx) {
+        let net = plan.sell - tax(plan.sell, item.exempt) - plan.buy
+        if net <= 0 { continue }
+        // Equal integer levels have equal scores. Go keeps the first on ties.
+        if !candidates.is_empty() {
+            let prev = candidates[candidates.len() - 1].plan
+            if plan.buy == prev.buy && plan.sell == prev.sell { continue }
+        }
+        let flow = std.f64.min(volume(five, plan.buy, true, ctx), volume(five, plan.sell, false, ctx))
+        candidates.push(.{ plan, net: net.to_f64(), flow_per_bucket: flow })
+    }
+    MarketFacts { stats: facts, raw, hourly, candidates }
+}
+
+pub fn best_quote(m: MarketFacts, limit: i64, tier: Tier, ctx: ScoringContext) -> Option<Quote> {
+    let best: Option<Quote> = .None
+    let best_score = 0.0
+    for c in m.candidates {
+        let plan = c.plan
+        let legs = curves(m.raw, m.hourly, plan.buy, plan.sell, tier.horizon, tier.sell_window, ctx)
+        let flow = c.flow_per_bucket * (tier.horizon / (5.0 / 60.0))
+        let q = Quote { plan, net: c.net, tier, flow, legs, arch: ctx.arch }
+        let score = size_order(mut q, limit)
+        if best.is_none() || score > best_score {
+            best_score = score
+            q.legs.buy.release_starts()
+            q.legs.sell.release_starts()
+            best = .Some(move q)
+        }
+    }
+    best
+}

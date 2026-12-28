@@ -65,6 +65,7 @@ type deployment struct {
 	TickSeconds int
 
 	readProcess   func(int) (processMemory, error)
+	childPIDs     func(int) ([]int, error)
 	qa            *exec.Cmd
 	serverLogPath string
 	exited        chan struct{}
@@ -84,7 +85,7 @@ type deployOptions struct {
 }
 
 func startDeployment(opts deployOptions) (*deployment, error) {
-	d := &deployment{root: opts.Root, TickSeconds: opts.TickSeconds, exited: make(chan struct{}), readProcess: readProcess}
+	d := &deployment{root: opts.Root, TickSeconds: opts.TickSeconds, exited: make(chan struct{}), readProcess: readProcess, childPIDs: childPIDs}
 	var err error
 	if d.work, err = os.MkdirTemp("", "flip-load-"); err != nil {
 		return nil, err
@@ -238,7 +239,41 @@ func (d *deployment) memory() (rssSample, error) {
 	if err != nil {
 		return rssSample{}, fmt.Errorf("flip scorer: %w", err)
 	}
+	children, err := d.childPIDs(d.ScorerPID)
+	if err != nil {
+		return rssSample{}, fmt.Errorf("flip scorer children: %w", err)
+	}
+	for _, pid := range children {
+		worker, err := d.readProcess(pid)
+		if errors.Is(err, os.ErrNotExist) || errors.Is(err, syscall.ESRCH) || errors.Is(err, errZombie) {
+			continue
+		}
+		if err != nil {
+			return rssSample{}, fmt.Errorf("flip scorer child %d: %w", pid, err)
+		}
+		scorer.add(worker)
+	}
 	return bothProcesses(web, scorer), nil
+}
+
+// flip-score runs only during scoring. pgrep exits 1 between workers.
+func childPIDs(pid int) ([]int, error) {
+	out, err := exec.Command("pgrep", "-P", strconv.Itoa(pid), ".").Output()
+	if exit, ok := err.(*exec.ExitError); ok && exit.ExitCode() == 1 {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	var children []int
+	for _, field := range strings.Fields(string(out)) {
+		child, err := strconv.Atoi(field)
+		if err != nil {
+			return nil, err
+		}
+		children = append(children, child)
+	}
+	return children, nil
 }
 
 func (d *deployment) stop(keep bool) {
@@ -471,11 +506,17 @@ func readProcess(pid int) (processMemory, error) {
 	}
 	out, err := exec.Command("ps", "-o", "rss=", "-p", strconv.Itoa(pid)).Output()
 	if err != nil {
+		// ps also fails on a process that exited since pgrep.
+		if errors.Is(syscall.Kill(pid, 0), syscall.ESRCH) {
+			return processMemory{}, syscall.ESRCH
+		}
 		return processMemory{}, err
 	}
 	kib, err := strconv.ParseInt(strings.TrimSpace(string(out)), 10, 64)
 	return processMemory{KiB: kib, SwapUnknown: true}, err
 }
+
+var errZombie = errors.New("process exited and is awaiting collection")
 
 // parseProcStatus takes VmRSS and VmSwap from a Linux /proc/<pid>/status.
 // A kernel that omits VmSwap leaves swapped memory unknown.
@@ -502,6 +543,9 @@ func parseProcStatus(status string) (processMemory, error) {
 		}
 	}
 	if !rss {
+		if strings.Contains(status, "State:\tZ ") {
+			return processMemory{}, errZombie
+		}
 		return processMemory{}, errors.New("no VmRSS line in the process status")
 	}
 	m.SwapUnknown = !swap

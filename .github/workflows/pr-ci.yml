@@ -62,6 +62,7 @@ jobs:
               - 'deploy/**'
               - 'go.mod'
               - 'go.sum'
+              - '.github/workflows/release.yml'
               - '.github/workflows/pr-ci.yml'
             # The root module's Go sources, the only code vet and the race
             # detector check; other changes run the unit tests plain.
@@ -84,6 +85,8 @@ jobs:
               - 'ticket-afk.sh'
               - 'ticket-afk.test.sh'
               - 'deploy/systemd/flip-backup.service'
+              - 'deploy/systemd/flip-scorer.service'
+              - 'deploy/build-scorer*.sh'
               - 'deploy/backup-heartbeat.test.py'
               - 'deploy/deploy-release.sh'
               - 'deploy/deploy-release.test.sh'
@@ -302,6 +305,14 @@ jobs:
       - name: Build QFA
         run: go build -o bin/flip ./cmd/flip
 
+      # Exercise the compiled scorer with the production worker. The other
+      # suites retain the in-process Go path.
+      - name: Build and test the Blood market scorer
+        if: matrix.suite == 'cli'
+        run: |
+          deploy/build-scorer.sh "$RUNNER_TEMP/flip-score"
+          echo "FLIP_BLOOD_SCORER=$RUNNER_TEMP/flip-score" >> "$GITHUB_ENV"
+
       # The pinned Caddy release validates deploy/Caddyfile; e2e then runs the
       # same file in front of the compiled server.
       - name: Validate Caddy configuration
@@ -459,6 +470,7 @@ jobs:
         run: |
           bash deploy/deploy-release.test.sh &
           release=$!
+          bash deploy/build-scorer.test.sh
           python3 deploy/backup-heartbeat.test.py
           bash deploy/pin-upgrade.test.sh
           bash deploy/shipped-changes.test.sh

@@ -18,6 +18,10 @@ go test -parallel 4 ./... -count=1
   it. The browser journeys and `tools/qa` refuse anything else. The suite
   tests that binary, not your working tree, so rebuild it
   (`go build -o bin/flip ./cmd/flip` from the root) after every Go change.
+- To run the production market scorer, build it with
+  `deploy/build-scorer.sh bin/flip-score` from the repo root and export
+  `FLIP_BLOOD_SCORER=$PWD/../bin/flip-score` from `e2e/`. The CI CLI suite
+  uses Blood. With the variable unset, the same tests exercise Go.
 - Without `FLIP_CADDY_BIN`, `deploy_caddy_test.go` skips. CI sets it.
 - Backup tests build the `age` CLI from the root `go.mod`, so they need only
   the Go toolchain.
@@ -36,9 +40,10 @@ go test . -run 'TestProductionBrowserJourneys/^history$/desktop-1440' # one brow
 No test reaches the real Wiki, Stripe, mail relay or backup storage. Each
 process gets a fake (or a closed port) for each, and `Workdir.Env` drops
 inherited variables that could reach real storage or change a result
-(`isolatedEnvVars`, `harness/cli.go`). To prove it, run the suite from the
-same shell with outbound traffic sent to a dead proxy. The module cache must
-already be warm:
+(`isolatedEnvVars`, `harness/cli.go`). Browser journeys pin the market to
+a closed loopback port. Manual QA still accepts `FLIP_API_BASE`, and the local
+load harness serves its own Wiki fixture. To verify isolation, warm the
+module cache and send outbound traffic to a dead proxy.
 
 ```sh
 ALL_PROXY=http://127.0.0.1:1 HTTPS_PROXY=http://127.0.0.1:1 \
@@ -278,11 +283,12 @@ FLIP_BIN="$PWD/../bin/flip" go run ./tools/load -smoke -out load-smoke.md  # a f
 ```
 
 By default it loads a disposable `tools/qa` deployment with the fake Wiki and
-never opens the operator's journal. Its memory samples are `flip web`'s and
-the scorer's together, on either target, since the cycle's peak moved to the
-scorer but stays on the host. The memory gates judge each sample's sum, and the
-report lists each process beside it. A sample that cannot read both processes
-leaves the memory gates `NOT MEASURED`. Scheduler cycles and their
+never opens the operator's journal. Set `FLIP_BLOOD_SCORER` as in
+[Running](#running) to include the worker locally. On either target the
+memory gates sum both services. The scorer's reading includes live children
+found by `pgrep`, so a worker that starts and exits between samples can escape
+measurement. A sample that cannot read both main processes leaves the memory
+gates `NOT MEASURED`. Scheduler cycles and their
 `market pass` lines come from the scorer's output. `-keep` keeps the workdir
 for inspection.
 On a remote host with `-ssh`, each memory read also samples `flip-web` and
@@ -324,23 +330,33 @@ The e2e corpus has 52 items. `-wiki DIR` serves a larger corpus in
 `testdata/wiki`'s layout. `-market-db FILE` seeds eight days of that file's
 `five_minute` history, shifted to now. Build the corpus from the same
 machine's Wiki cache (`tools/capture -from-cache`, below) so the two stay
-aligned. To approximate the host's one vCPU and memory limit, wrap the binary,
-which runs both processes. `tools/qa` looks for `<bin>/../web/dist`, so the
-wrapper's directory must sit beside `bin/`:
+aligned. For a local Blood run, build the worker as in [Running](#running)
+and give each process the service's Go memory settings. `tools/qa` looks
+for `<bin>/../web/dist`, so keep the wrapper's directory beside `bin/`.
 
 ```sh
 # from the repository root
 mkdir -p onecpu
-printf '#!/bin/sh\nGOMAXPROCS=1 GOMEMLIMIT=430MiB exec %s/bin/flip "$@"\n' "$PWD" > onecpu/flip
+cat > onecpu/flip <<'SH'
+#!/bin/sh
+export GOMAXPROCS=1
+case "$1" in
+  scorer) export GOMEMLIMIT=320MiB GOGC=50 ;;
+  web) export GOMEMLIMIT=430MiB ;;
+esac
+exec "$(dirname "$0")/../bin/flip" "$@"
+SH
 chmod +x onecpu/flip
 cd e2e
-go run ./tools/load -bin "$PWD/../onecpu/flip" \
+FLIP_BLOOD_SCORER="$PWD/../bin/flip-score" go run ./tools/load \
+  -bin "$PWD/../onecpu/flip" -config tools/perfhost/operator-config.yaml \
   -wiki /path/to/corpus -market-db /path/to/market.db -out load-scale.md
 ```
 
-Remove `onecpu/` afterward. On a fast multi-core Mac the wrapper reproduces
-neither production's CPU speed nor its memory pressure, since nothing swaps.
-Use the container below.
+Remove `onecpu/` afterward. Run with `FLIP_BLOOD_SCORER` unset for a Go
+comparison. The wrapper sets `GOMAXPROCS=1` independently for the web and
+scorer processes. They can still run on different cores. CPU speed and
+memory pressure can differ from production.
 
 - The first cycle against a seeded `market.db` builds the hourly rollup for
   all 168 hours, so its Prefilter stage is several times slower than later
@@ -361,6 +377,10 @@ units' CPU weights and `GOMEMLIMIT`s. The harness and its fake Wiki run on the
 other CPUs. Each Test Account starts with 10 earlier runs' Offer history
 (`-age`), as production's reused Test Accounts do, and the deployment serves
 production's four tiers (`tools/perfhost/operator-config.yaml`).
+
+The perfhost container builds only `bin/flip` and measures the Go path.
+To include Blood in a local rehearsal, use the direct `tools/load` command
+above with `FLIP_BLOOD_SCORER` set.
 
 Set it up once, from the main checkout:
 

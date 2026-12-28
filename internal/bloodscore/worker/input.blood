@@ -1,0 +1,114 @@
+namespace scoring
+
+// Match Go's allocation bound for a 64 MiB generation, allowing for
+// at least 256 bytes per evaluation and its checks in the snapshot.
+priv const MAX_ROWS: u64 = 64 * 1024 * 1024 / 256
+priv const MAX_EXACT: f64 = 9_007_199_254_740_992.0
+
+// Keep at most one 64 KiB chunk of the private binary64 input. A pipe
+// read can stop in the middle of a word, so retain the unconsumed tail.
+priv const MAX_REQUEST: u64 = 128 * 1024 * 1024
+priv const CHUNK: u64 = 64 * 1024
+
+pub struct Input {
+    data: std.bytes.Bytes = std.bytes.Bytes.with_capacity(CHUNK),
+    base: u64 = 0, pos: u64 = 0,
+}
+
+priv fn offset(r: Input) -> u64 { r.base + r.pos }
+
+priv fn refill(mut r: Input) needs { std.sys.Stdio } fails { std.Malformed, std.sys.IoError } {
+    r.base += r.pos
+    r.data.consume(r.pos)
+    r.pos = 0
+    let limit = std.num.min(CHUNK, MAX_REQUEST - r.base)
+    while r.data.len() < 8 {
+        let n = std.sys.Stdio.read_in_max(mut r.data, limit - r.data.len())?
+        if n == 0 { fail std.Malformed { at: r.base + r.data.len() } }
+    }
+}
+
+priv fn word(mut r: Input) -> f64 needs { std.sys.Stdio } fails { std.Malformed, std.sys.IoError } {
+    if r.data.len() - r.pos < 8 { refill(mut r)? }
+    let value = std.f64.from_bits(std.bytes.load_u64_le(r.data.view_of(), r.pos))
+    r.pos += 8
+    value
+}
+
+pub fn finish(mut r: Input) needs { std.sys.Stdio } fails { std.Malformed, std.sys.IoError } {
+    if r.pos != r.data.len() || std.sys.Stdio.read_in_max(mut r.data, 1)? != 0 {
+        fail std.Malformed { at: offset(r) }
+    }
+}
+
+priv fn integer(mut r: Input) -> i64 needs { std.sys.Stdio } fails { std.Malformed, std.sys.IoError } {
+    let value = word(mut r)?
+    if !(value.abs() <= MAX_EXACT && value.floor() == value) {
+        fail std.Malformed { at: offset(r) - 8 }
+    }
+    value.to_i64()
+}
+
+// Refuse counts larger than the remaining input budget before allocating.
+priv fn count(mut r: Input, words: u64) -> u64 needs { std.sys.Stdio } fails { std.Malformed, std.sys.IoError } {
+    let n = integer(mut r)?
+    if n < 0 || n.to_u64() > (MAX_REQUEST - offset(r)) / (8 * words) {
+        fail std.Malformed { at: offset(r) - 8 }
+    }
+    n.to_u64()
+}
+
+priv fn column(mut r: Input, n: u64) -> Vec<f64> needs { std.sys.Stdio } fails { std.Malformed, std.sys.IoError } {
+    let v = Vec.with_capacity<f64>(n)
+    for _ in 0..n {
+        let x = word(mut r)?
+        if !x.is_nan() && !(x.abs() <= MAX_EXACT) { fail std.Malformed { at: offset(r) - 8 } }
+        v.push(x)
+    }
+    v
+}
+
+priv fn history(mut r: Input, bucket: f64) -> Series needs { std.sys.Stdio } fails { std.Malformed, std.sys.IoError } {
+    let start = integer(mut r)?.to_f64()
+    let n = count(mut r, 4)?
+    if n > 65_536 { fail std.Malformed { at: offset(r) - 8 } }
+    let bid = column(mut r, n)?
+    let ask = column(mut r, n)?
+    let bid_vol = column(mut r, n)?
+    let ask_vol = column(mut r, n)?
+    Series { start, bucket, bid, ask, bid_vol, ask_vol }
+}
+
+pub struct Batch { ctx: ScoringContext, tiers: Vec<Tier>, items: u64 }
+
+pub fn batch(mut r: Input, arch: Arithmetic) -> Batch needs { std.sys.Stdio } fails { std.Malformed, std.sys.IoError } {
+    if word(mut r)? != 1.0 { fail std.Malformed { at: 0 } }
+    let now = word(mut r)?
+    if !(now.abs() <= MAX_EXACT) { fail std.Malformed { at: offset(r) - 8 } }
+    let n = count(mut r, 3)?
+    if n == 0 || n > MAX_ROWS { fail std.Malformed { at: offset(r) - 8 } }
+    let tiers = Vec.with_capacity<Tier>(n)
+    for _ in 0..n {
+        let minutes = integer(mut r)?
+        let horizon = word(mut r)?
+        let sell_window = word(mut r)?
+        if minutes < 1 || !(horizon > 0.0 && horizon <= MAX_EXACT) ||
+            !(sell_window > 0.0 && sell_window <= MAX_EXACT) {
+            fail std.Malformed { at: offset(r) - 24 }
+        }
+        tiers.push(.{ minutes, horizon, sell_window })
+    }
+    let items = count(mut r, 7)?
+    if items > MAX_ROWS / n { fail std.Malformed { at: offset(r) - 8 } }
+    Batch { ctx: .{ now, arch }, tiers, items }
+}
+
+pub fn read_item(mut r: Input) -> Item needs { std.sys.Stdio } fails { std.Malformed, std.sys.IoError } {
+    let id = integer(mut r)?
+    let limit = integer(mut r)?
+    let exempt = integer(mut r)?
+    if id <= 0 || limit < 0 || (exempt != 0 && exempt != 1) { fail std.Malformed { at: offset(r) - 24 } }
+    let five = history(mut r, 300.0)?
+    let hourly = history(mut r, 3600.0)?
+    Item { id, limit, exempt: exempt == 1, five, hourly }
+}

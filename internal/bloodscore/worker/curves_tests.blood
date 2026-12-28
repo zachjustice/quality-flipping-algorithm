@@ -1,0 +1,94 @@
+namespace scoring
+
+test "round bucket ties to even" {
+    assert window_buckets(2.5, 3600.0) == 2
+    assert window_buckets(3.5, 3600.0) == 4
+    assert window_buckets(0.25, 3600.0) == 1
+}
+
+test "gaps are eligible starts, same-bucket volume is excluded" {
+    let missing = std.f64.NAN
+    let s = Series {
+        start: 0.0, bucket: 3600.0,
+        bid: [100.0, missing, 100.0, 101.0, 100.0], bid_vol: [1000.0, 1.0, 10.0, 1.0, 20.0],
+        ask: [missing, missing, missing, 110.0, 111.0], ask_vol: [0.0, 0.0, 0.0, 50.0, 10.0],
+    }
+    let c = make_curve(s, .Buy, 100.0, 110.0, 2.0, .{ now: 0.0, arch: .Aarch64 })
+    assert c.p == 1.0
+    assert c.n_eff == 1.0
+    assert c.wait_h == 2.0
+    assert c.capacity == 55.0/33.0
+    assert filled(c, 2.0) == 44.0/33.0
+    let f = at_size(c, 2)
+    assert f.complete == 1.0/3.0
+    assert f.fill_h == 2.0
+    let r = make_curve(s, .Sell, 100.0, 110.0, 2.0, .{ now: 0.0, arch: .Aarch64 })
+    assert r.conditioning == 2
+    assert r.p == 0.5
+    assert r.wait_h == 1.0
+    assert r.capacity == 13.0
+    assert at_size(r, 11).fill_h == 1.0
+    assert at_size(r, 12).fill_h == 2.0
+    r.release_starts()
+    assert filled(r, 15.0) == 13.0
+}
+
+test "sell refit uses the same grid for probability and fills" {
+    let five = Series {
+        start: 0.0, bucket: 300.0,
+        bid: Vec.filled<f64>(10, 100.0), ask: Vec.filled<f64>(10, 105.0),
+        bid_vol: Vec.filled<f64>(10, 10.0), ask_vol: Vec.filled<f64>(10, 10.0),
+    }
+    let hour = Series {
+        start: 0.0, bucket: 3600.0,
+        bid: [100.0, 100.0, 100.0], ask: [105.0, 110.0, 110.0],
+        bid_vol: [100.0, 100.0, 100.0], ask_vol: [10.0, 10.0, 10.0],
+    }
+    // Exactly eight eligible starts keep the five-minute series.
+    let full = curves(five, hour, 100, 110, 0.125, 0.125, .{ now: 0.0, arch: .Aarch64 })
+    assert full.sell.p == 0.0
+    five.bid_vol[0] = 0.0
+    let sparse = curves(five, hour, 100, 110, 0.125, 0.125, .{ now: 0.0, arch: .Aarch64 })
+    assert sparse.sell.p == 1.0
+    assert sparse.sell.capacity == 2.0
+    assert sparse.sell.n_eff == 2.0
+    assert sparse.buy.capacity == 3.0
+}
+
+test "only windows longer than twelve hours force the hourly grid" {
+    let five = Series {
+        start: 0.0, bucket: 300.0,
+        bid: Vec.filled<f64>(153, 100.0), ask: Vec.filled<f64>(153, 110.0),
+        bid_vol: Vec.filled<f64>(153, 10.0), ask_vol: Vec.filled<f64>(153, 10.0),
+    }
+    let hour = Series { start: 0.0, bucket: 3600.0, bid: [], ask: [], bid_vol: [], ask_vol: [] }
+    assert curves(five, hour, 100, 110, 1.0, 12.0, .{ now: 0.0, arch: .Aarch64 }).sell.p == 1.0
+    assert curves(five, hour, 100, 110, 1.0, 12.001, .{ now: 0.0, arch: .Aarch64 }).sell.p == 0.0
+}
+
+test "underflow keeps the ordinary touch median but no sized estimate" {
+    // Two eligible starts first touch two and one hours later.
+    let s = Series {
+        start: 0.0, bucket: 3600.0,
+        bid: [101.0, 101.0, 100.0, 101.0], bid_vol: [1.0, 1.0, 20.0, 1.0],
+        ask: [110.0, 110.0, 110.0, 110.0], ask_vol: [1.0, 1.0, 1.0, 1.0],
+    }
+    let c = make_curve(s, .Buy, 100.0, 110.0, 2.0, .{ now: 100000000.0, arch: .Aarch64 })
+    assert c.wait_h == 1.5
+    assert c.capacity == 3.0
+    assert at_size(c, 1).fill_h == 0.0
+}
+
+test "recency breaks a tied first-touch median and weights partial fills" {
+    let s = Series {
+        start: 0.0, bucket: 3600.0,
+        bid: [101.0, 100.0, 101.0, 100.0], bid_vol: [1.0, 10.0, 1.0, 20.0],
+        ask: [110.0, 110.0, 110.0, 110.0], ask_vol: [1.0, 1.0, 1.0, 1.0],
+    }
+    // The newer start waits two hours for three units. The older start
+    // waits one hour for one unit and has half a half-life more age.
+    let c = make_curve(s, .Buy, 100.0, 110.0, 2.0, .{ now: 3600.0, arch: .Aarch64 })
+    assert at_size(c, 1).fill_h == 2.0
+    assert std.f64.abs(at_size(c, 2).complete - 0.5857864376269049) < 1e-14
+    assert at_size(c, 4).complete == 0.0
+}

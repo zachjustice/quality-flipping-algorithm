@@ -205,8 +205,8 @@ var errUnitRestarting = errors.New("restarting")
 // before the sample can be marked missed.
 var errUnitExited = errors.New("process exited")
 
-// memory reads both units' main processes in one round trip, so the two
-// readings are one moment's. A unit with no main process (MainPID 0) fails
+// memory reads both units and the scorer's workers in one round trip.
+// A unit with no main process (MainPID 0) fails
 // the read, as an unreadable status file does; its state and queued jobs say
 // whether it is restarting.
 func (r *remote) memory() (rssSample, error) {
@@ -214,7 +214,16 @@ func (r *remote) memory() (rssSample, error) {
 	var ru syscall.Rusage
 	harnessOK := syscall.Getrusage(syscall.RUSAGE_SELF, &ru) == nil
 	harnessUsec := ru.Utime.Sec*1_000_000 + int64(ru.Utime.Usec) + ru.Stime.Sec*1_000_000 + int64(ru.Stime.Usec)
-	out, err := r.run(fmt.Sprintf(`for unit in %s %s; do
+	out, err := r.run(fmt.Sprintf(`status_gone() {
+  if ! stat_error=$(LC_ALL=C stat "$1" 2>&1); then
+    case "$stat_error" in
+      *": No such file or directory") return 0 ;;
+      *) printf '%%s\n' "$stat_error" >&2 ;;
+    esac
+  fi
+  return 1
+}
+for unit in %s %s; do
   pid=$(systemctl show -p MainPID --value "$unit") || exit 1
   if [ "$pid" = 0 ]; then
     echo "== $unit down $(systemctl show -p ActiveState --value "$unit") $(systemctl list-jobs --no-legend "$unit.service" | wc -l)"
@@ -222,14 +231,7 @@ func (r *remote) memory() (rssSample, error) {
   fi
   echo "== $unit"
   if ! cat "/proc/$pid/status"; then
-    exited=0
-    if ! stat_error=$(LC_ALL=C stat "/proc/$pid/status" 2>&1); then
-      case "$stat_error" in
-        *": No such file or directory") exited=1 ;;
-        *) printf '%%s\n' "$stat_error" >&2 ;;
-      esac
-    fi
-    if [ "$exited" -eq 0 ]; then
+    if ! status_gone "/proc/$pid/status"; then
       echo "$unit has no readable main process" >&2
       exit 1
     fi
@@ -242,6 +244,17 @@ func (r *remote) memory() (rssSample, error) {
     fi
     echo "== $unit down $state $jobs exited"
     continue
+  fi
+  if [ "$unit" = %s ]; then
+    children=$(pgrep -P "$pid" .) || [ "$?" -eq 1 ] || exit 1
+    for child in $children; do
+      if status=$(cat "/proc/$child/status"); then
+        echo "== flip-score/$child"
+        printf '%%s\n' "$status"
+      elif ! status_gone "/proc/$child/status"; then
+        exit 1
+      fi
+    done
   fi
 done
 # CPU is diagnostic: a missing counter must never fail a memory read.
@@ -256,7 +269,7 @@ done
 echo '== cpu uptime'
 cut -d' ' -f1 /proc/uptime 2>/dev/null || true
 echo '== cpu host'
-sed -n '1p' /proc/stat 2>/dev/null || true`, remoteWebUnit, remoteScorerUnit, remoteWebUnit, remoteScorerUnit))
+sed -n '1p' /proc/stat 2>/dev/null || true`, remoteWebUnit, remoteScorerUnit, remoteScorerUnit, remoteWebUnit, remoteScorerUnit))
 	if err != nil {
 		return rssSample{}, err
 	}
@@ -331,6 +344,19 @@ func parseUnitStatuses(out string) (rssSample, error) {
 			return rssSample{}, fmt.Errorf("%s: %w", name, err)
 		}
 		both[i] = m
+	}
+	for name, status := range sections {
+		if !strings.HasPrefix(name, "flip-score/") {
+			continue
+		}
+		worker, err := parseProcStatus(status)
+		if errors.Is(err, errZombie) {
+			continue
+		}
+		if err != nil {
+			return rssSample{}, fmt.Errorf("%s: %w", name, err)
+		}
+		both[1].add(worker)
 	}
 	if exited != nil {
 		return rssSample{}, exited

@@ -29,8 +29,10 @@ def artifact(entries):
 
 class Handoff(unittest.TestCase):
     def setUp(self):
-        self.files = [("COMMIT", COMMIT + "\n"), ("bin/flip", "binary"),
-                      ("web/dist/index.html", "website"), ("web/dist/assets/main.js", "script")]
+        self.required = [("COMMIT", COMMIT + "\n"), ("bin/flip", "binary"),
+                         ("bin/flip-score", "worker"), ("bin/flip-score.NOTICES", "licenses"),
+                         ("web/dist/index.html", "website")]
+        self.files = [*self.required, ("web/dist/assets/main.js", "script")]
 
     def run_release(self, *, entries=None, metadata=None, source=None, env=None, tamper=False, ok=False):
         data = artifact(self.files if entries is None else entries)
@@ -67,7 +69,10 @@ esac
                 return
             self.assertEqual(result.returncode, 0, result.stderr)
             with tarfile.open(output) as release:
-                self.assertTrue(release.getmember("bin/flip").mode & 0o111)
+                for name in ("bin/flip", "bin/flip-score"):
+                    self.assertEqual(release.getmember(name).mode, 0o755)
+                for name in ("bin/flip-score.NOTICES", "web/dist/assets/main.js"):
+                    self.assertEqual(release.getmember(name).mode, 0o644)
                 self.assertNotIn("COMMIT", release.getnames())
                 for name, value in self.files[1:]:
                     self.assertEqual(release.extractfile(name).read(), value.encode())
@@ -95,9 +100,11 @@ esac
     def test_altered_or_incomplete_download(self):
         self.run_release(tamper=True)
         self.run_release(entries=[("COMMIT", "b" * 40 + "\n"), *self.files[1:]])
-        for missing in self.files[:3]:
+        for missing in self.required:
             with self.subTest(missing=missing):
                 self.run_release(entries=[entry for entry in self.files if entry != missing])
+        self.run_release(entries=[(name, "" if name == "bin/flip-score" else value)
+                                  for name, value in self.files])
 
     def test_no_installer_files_or_unsafe_members(self):
         link = zipfile.ZipInfo("web/dist/link")

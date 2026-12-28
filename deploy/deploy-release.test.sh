@@ -325,6 +325,9 @@ new_host() {
   : > "$HOST/data/journal.db"
   for r in "$OLD" "$PREV" "$CUR"; do
     mkdir -p "$HOST/releases/$r/bin" "$HOST/releases/$r/web/dist"
+    printf '#!/bin/sh\necho previous\n' > "$HOST/releases/$r/bin/flip-score"
+    printf 'old notices\n' > "$HOST/releases/$r/bin/flip-score.NOTICES"
+    chmod +x "$HOST/releases/$r/bin/flip-score"
     copy_deploy_files "$HOST/releases/$r/deploy"
   done
   # The host runs what CUR shipped: nothing differs until a case changes it.
@@ -377,7 +380,9 @@ stage_upload() {
   mkdir -p "$src/bin" "$src/web/dist"
   copy_deploy_files "$src/deploy"
   printf '#!/bin/sh\necho flip\n' > "$src/bin/flip"
-  chmod +x "$src/bin/flip"
+  printf '#!/bin/sh\necho worker\n' > "$src/bin/flip-score"
+  printf 'notices\n' > "$src/bin/flip-score.NOTICES"
+  chmod +x "$src/bin/flip" "$src/bin/flip-score"
   printf '<!doctype html>\n' > "$src/web/dist/index.html"
   UPLOAD="$(mktemp -d "$HOST/tmp/flip-deploy.XXXXXX")"
   tar -czf "$UPLOAD/release.tar.gz" -C "$src" bin web deploy
@@ -403,6 +408,12 @@ run_deploy() {
 }
 
 target() { basename "$(readlink "$FLIP_DEPLOY_CURRENT")"; }
+run_worker() {
+  local path
+  path="$(sed -n 's/^Environment=FLIP_BLOOD_SCORER=//p' "$FLIP_DEPLOY_UNIT_DIR/flip-scorer.service")"
+  [[ "$path" == /opt/flip/bin/* ]] || return 1
+  "$FLIP_DEPLOY_CURRENT/${path#/opt/flip/}"
+}
 generation_dir() { sed -n 's/^Environment=FLIP_GENERATION_DIR=//p' "$FLIP_DEPLOY_UNIT_DIR/$1.service"; }
 releases() { (cd "$FLIP_DEPLOY_RELEASES" && ls -A | sort | tr '\n' ' ' | sed 's/ $//'); }
 calls() { grep "^$1" "$CALLS" | tr '\n' '|' | sed 's/|$//'; }
@@ -479,6 +490,7 @@ check "web restarts only once the release's binary would serve the scorer's gene
 check "the new scorer and web use one isolated directory" "$(generation_dir flip-scorer)" "$(generation_dir flip-web)"
 check_match "the new directory differs from the old web's" "$(generation_dir flip-web)" "^/var/lib/flip-generations/$NEW\\."
 check "the release holds the binary" "$("$FLIP_DEPLOY_CURRENT/bin/flip")" "flip"
+check "the installed scorer can launch this release's worker" "$(run_worker)" "worker"
 check "the release holds the website" "$(exists "$FLIP_DEPLOY_CURRENT/web/dist/index.html")" "yes"
 check "polled /health until it answered 200" "$(grep -c '^curl' "$CALLS")" 3
 check_match "health goes to the canonical host through local Caddy" "$(calls curl)" \
@@ -545,6 +557,7 @@ check "exit status" "$STATUS" 1
 check_match "names the wait" "$OUT" "$NEW published no generation its flip web can serve within 1s; rolled back to $CUR, which is healthy"
 check_match "logs why the last check refused it" "$OUT" "unknown format version"
 check "symlink is back on the previous release" "$(target)" "$CUR"
+check "the restored scorer runs its previous worker" "$(run_worker)" "previous"
 check "web never restarted on the new release" "$(calls 'systemctl restart flip-web')" "systemctl restart flip-web.service @$CUR"
 
 new_host
@@ -702,9 +715,12 @@ check "lock released" "$(exists "$FLIP_DEPLOY_LOCK")" "no"
 old_attempt_dir="$(generation_dir flip-scorer)"
 mkdir -p "$HOST/root$old_attempt_dir"
 printf 'retired\n' > "$HOST/root$old_attempt_dir/current"
+rm "$FLIP_DEPLOY_CURRENT/bin/flip-score" "$FLIP_DEPLOY_CURRENT/bin/flip-score.NOTICES"
 stage_upload
 CURL_CODES=200 run_deploy "retry of the healthy commit"
 check "exit status" "$STATUS" 0
+check "same-commit retry restores the worker" "$(run_worker)" "worker"
+check "same-commit retry restores the notices" "$(exists "$FLIP_DEPLOY_CURRENT/bin/flip-score.NOTICES")" yes
 check "keeps the same predecessor" "$(releases)" "$CUR $NEW"
 check "predecessor metadata unchanged" "$(cat "$FLIP_DEPLOY_CURRENT/.previous-release" 2>/dev/null)" "$CUR"
 check_match "retry uses a fresh generation directory" "$(generation_dir flip-scorer)" "^/var/lib/flip-generations/$NEW\\."
@@ -903,6 +919,7 @@ stage_upload
 printf '#!/bin/sh\necho flip again\n' > "$WORK/flip-again"
 mkdir -p "$WORK/again/bin" "$WORK/again/web/dist"
 cp "$WORK/flip-again" "$WORK/again/bin/flip"
+cp "$FLIP_DEPLOY_CURRENT/bin/flip-score" "$FLIP_DEPLOY_CURRENT/bin/flip-score.NOTICES" "$WORK/again/bin/"
 chmod +x "$WORK/again/bin/flip"
 copy_deploy_files "$WORK/again/deploy"
 tar -czf "$UPLOAD/release.tar.gz" -C "$WORK/again" bin web deploy
@@ -950,6 +967,24 @@ check_match "names the missing binary" "$OUT" "bin/flip"
 check "nothing ran" "$(calls systemctl)" ""
 check "nothing unpacked" "$(releases)" "$OLD $PREV $CUR"
 check "temporary directory removed" "$(exists "$UPLOAD")" "no"
+
+for damage in 'rm' 'chmod -x' ': >' 'ln -sf flip'; do
+  new_host
+  stage_upload
+  edit_release "$damage bin/flip-score"
+  CURL_CODES=200 run_deploy "invalid worker ($damage)"
+  check "exit status" "$STATUS" 1
+  check_match "names the worker" "$OUT" "bin/flip-score"
+  check "rejected before backup" "$(calls systemctl)" ""
+  check "previous worker unchanged" "$(run_worker)" "previous"
+done
+
+new_host
+stage_upload
+edit_release 'ln -sf flip-score bin/flip-score.NOTICES'
+CURL_CODES=200 run_deploy "linked notices"
+check "exit status" "$STATUS" 1
+check "rejected before backup" "$(calls systemctl)" ""
 
 finish_group
 ) &
@@ -1244,6 +1279,19 @@ for unit in flip-scorer.service flip-web.service; do
   check "symlink is back on the previous release" "$(target)" "$CUR"
   check "never probes the failed new restart" "$(grep -c '^curl' "$CALLS")" 1
 done
+
+# The first Blood rollout can roll back to a scorer that never needed a worker.
+new_host
+sed '/^Environment=FLIP_BLOOD_SCORER=/d' "$FLIP_DEPLOY_UNIT_DIR/flip-scorer.service" > "$HOST/old-scorer"
+cp "$HOST/old-scorer" "$FLIP_DEPLOY_UNIT_DIR/flip-scorer.service"
+cp "$HOST/old-scorer" "$FLIP_DEPLOY_CURRENT/deploy/systemd/flip-scorer.service"
+rm "$FLIP_DEPLOY_CURRENT/bin/flip-score" "$FLIP_DEPLOY_CURRENT/bin/flip-score.NOTICES"
+stage_upload
+FAIL_RESTART_UNIT=flip-scorer.service FAIL_RESTART_RELEASES="$NEW" CURL_CODES=200 run_deploy "rollback to Go scoring"
+check "exit status" "$STATUS" 1
+check "the previous scorer restarted" "$(calls 'systemctl restart flip-scorer')" \
+  "systemctl restart flip-scorer.service @$NEW|systemctl restart flip-scorer.service @$CUR"
+check "restored the unit without a worker" "$(cmp -s "$HOST/old-scorer" "$FLIP_DEPLOY_UNIT_DIR/flip-scorer.service" && echo same)" same
 
 # The rollback that undoes a first scorer: the previous release's flip web
 # scores in-process again, and nothing else runs the scorer.

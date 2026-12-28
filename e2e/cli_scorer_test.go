@@ -181,6 +181,40 @@ func TestScorerExitsCleanlyOnSignals(t *testing.T) {
 			t.Errorf("a cycle cut short by shutdown published generation %d:\n%s", n, p.Output())
 		}
 	})
+
+	t.Run("SIGTERM while the worker is scoring", func(t *testing.T) {
+		w := harness.NewWorkdir(t)
+		w.WriteConfig(t, marketFixtureConfig())
+		fw := harness.NewFakeWiki(t, "testdata/wiki")
+		initial := w.StartScorer(t, fw.BaseURL(), marketFixtureNow, nil)
+		n := w.WaitForPublishedGeneration(t, initial, 1, scorerWait)
+		initial.Stop()
+
+		// Block after consuming the request. With KillMode=mixed only the
+		// parent gets SIGTERM, so it must stop the worker itself.
+		path := w.Path("flip-score")
+		const worker = `#!/bin/sh
+set -e
+/bin/cat >/dev/null
+echo worker-ready >&2
+exec /bin/sleep 30
+`
+		if err := os.WriteFile(path, []byte(worker), 0755); err != nil {
+			t.Fatal(err)
+		}
+		p := w.StartScorer(t, fw.BaseURL(), marketFixtureNow, map[string]string{"FLIP_BLOOD_SCORER": path})
+		waitForLog(t, p, "worker-ready")
+		if err := p.Signal(syscall.SIGTERM); err != nil {
+			t.Fatal(err)
+		}
+		waitExit(t, p)
+		if got := w.PublishedGeneration(t); got != n {
+			t.Errorf("shutdown advanced generation %d to %d:\n%s", n, got, p.Output())
+		}
+		if r := w.RunRawEnv(t, nil, "", marketFixtureNow, "scorer", "ready"); r.ExitCode != 0 {
+			t.Errorf("generation %d unavailable after shutdown: %s", n, r.Stderr)
+		}
+	})
 }
 
 // `flip scorer ready` is the deploy's question before it restarts flip web
@@ -236,4 +270,31 @@ func TestScorerReadyJudgesTheCurrentGenerationAsFlipWebWould(t *testing.T) {
 		t.Fatal(err)
 	}
 	notReady("oversized generation", ready(nil, marketFixtureNow), "size limit")
+}
+
+// A configured worker must never fall back to Go or publish a partial
+// generation. Switching back to Go on restart reuses the same directory.
+func TestScorerRejectsIncompleteBloodBatchAndRecoversOnRestart(t *testing.T) {
+	t.Parallel()
+	w := harness.NewWorkdir(t)
+	w.WriteConfig(t, marketFixtureConfig())
+	fw := harness.NewFakeWiki(t, "testdata/wiki")
+	path := w.Path("flip-score")
+	if err := os.WriteFile(path, []byte("#!/bin/sh\ncat >/dev/null\necho QFA1\n"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	broken := w.StartScorer(t, fw.BaseURL(), marketFixtureNow, map[string]string{"FLIP_BLOOD_SCORER": path})
+	n := w.WaitForPublishedGeneration(t, broken, 1, scorerWait)
+	broken.Stop()
+	ready := func() harness.Result {
+		return w.RunRawEnv(t, nil, "", marketFixtureNow, "scorer", "ready")
+	}
+	if r := ready(); r.ExitCode != 1 || !strings.Contains(broken.Stderr(), "Blood market scoring") {
+		t.Fatalf("truncated worker output: ready %+v, scorer log %s", r, broken.Output())
+	}
+	control := w.StartScorer(t, fw.BaseURL(), marketFixtureNow, map[string]string{"FLIP_BLOOD_SCORER": ""})
+	w.WaitForPublishedGeneration(t, control, n+1, scorerWait)
+	if r := ready(); r.ExitCode != 0 {
+		t.Fatalf("control did not restore a usable generation: %+v, scorer log %s", r, control.Output())
+	}
 }
