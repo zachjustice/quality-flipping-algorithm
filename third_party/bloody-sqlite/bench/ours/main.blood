@@ -1,0 +1,161 @@
+namespace ours
+
+/// 20 ASCII bytes: "row-" and 16 decimal digits of `k`.
+priv fn make_text(k: u64) -> [u8; 20] {
+    let b: [u8; 20] = [0; 20]
+    b[0] = 114u8
+    b[1] = 111u8
+    b[2] = 119u8
+    b[3] = 45u8
+    let x = k
+    for p in 0..16u64 {
+        b[19u64 - p] = 48u8 + (x % 10).to_u8()
+        x = x / 10
+    }
+    b
+}
+
+priv fn value_of(k: u64) -> i64 {
+    ((k * 13 + 7) % 1000).to_i64()
+}
+
+priv fn count_other(path: str) -> i64 needs { bloody_sqlite.DbFlat, std.sys.Fs } fails { bloody_sqlite.DbError, std.sys.IoError } {
+    if !std.sys.Fs.exists(path)? { return -1 }
+    let r = bloody_sqlite.Db.open_read(path)?
+    defer r.close()?
+    let q = r.prepare("SELECT count(*) FROM bench")?
+    defer q.finalize()?
+    let _ = q.step()?
+    q.column_i64(0)
+}
+
+priv fn run_work(path: str) -> str needs { bloody_sqlite.DbFlat, std.sys.Fs } fails { bloody_sqlite.DbError, std.sys.IoError } {
+    let db = bloody_sqlite.Db.open_edit(path)?
+    defer db.close()?
+    db.exec("PRAGMA journal_mode=WAL")?
+    db.exec("PRAGMA synchronous=FULL")?
+    db.exec("PRAGMA fullfsync=ON")?
+    db.exec("CREATE TABLE bench(k INTEGER PRIMARY KEY, s TEXT, n INTEGER)")?
+
+    let insert_ns: u64 = 0
+    let t0 = std.perf.now_ns()
+    db.begin()?
+    {
+        let ins = db.prepare("INSERT INTO bench VALUES (?1, ?2, ?3)")?
+        defer ins.finalize()?
+        for k in 0..1000000u64 {
+            let txt = make_text(k)
+            ins.bind_i64(1, k.to_i64())?
+            ins.bind_text_bytes(2, txt)?
+            ins.bind_i64(3, value_of(k))?
+            let _ = ins.step()?
+            ins.reset()?
+        }
+    }
+    db.commit()?
+    let t1 = std.perf.now_ns()
+    insert_ns = t1 - t0
+
+    let index_ns: u64 = 0
+    t0 = std.perf.now_ns()
+    db.exec("CREATE INDEX bench_s ON bench(s)")?
+    t1 = std.perf.now_ns()
+    index_ns = t1 - t0
+
+    let lookup_ns: u64 = 0
+    let lookup_sum: i64 = 0
+    t0 = std.perf.now_ns()
+    {
+        let q = db.prepare("SELECT n FROM bench WHERE s = ?1")?
+        defer q.finalize()?
+        for j in 0..100000u64 {
+            let k = (j * 10) % 1000000
+            let txt = make_text(k)
+            q.bind_text_bytes(1, txt)?
+            if !q.step()? { fail bloody_sqlite.DbError { code: 1006, text: "lookup found no row" } }
+            lookup_sum += q.column_i64(0)
+            q.reset()?
+        }
+    }
+    t1 = std.perf.now_ns()
+    lookup_ns = t1 - t0
+
+    let group_ns: u64 = 0
+    let group_count: i64 = 0
+    let group_rows: i64 = 0
+    let group_sum: i64 = 0
+    t0 = std.perf.now_ns()
+    {
+        let q = db.prepare("SELECT count(*), sum(n) FROM bench GROUP BY k % 10")?
+        defer q.finalize()?
+        while q.step()? {
+            group_count += 1
+            group_rows += q.column_i64(0)
+            group_sum += q.column_i64(1)
+        }
+    }
+    t1 = std.perf.now_ns()
+    group_ns = t1 - t0
+
+    let txn_ns: u64 = 0
+    t0 = std.perf.now_ns()
+    {
+        let ins = db.prepare("INSERT INTO bench VALUES (?1, ?2, ?3)")?
+        defer ins.finalize()?
+        for t in 0..1000u64 {
+            let k = 1000000 + t
+            let txt = make_text(k)
+            db.exec("BEGIN IMMEDIATE")?
+            ins.bind_i64(1, k.to_i64())?
+            ins.bind_text_bytes(2, txt)?
+            ins.bind_i64(3, value_of(k))?
+            let _ = ins.step()?
+            ins.reset()?
+            db.exec("COMMIT")?
+        }
+    }
+    t1 = std.perf.now_ns()
+    txn_ns = t1 - t0
+
+    let rows: i64 = 0
+    let sum_k: i64 = 0
+    let sum_n: i64 = 0
+    {
+        let q = db.prepare("SELECT count(*), sum(k), sum(n) FROM bench")?
+        defer q.finalize()?
+        let _ = q.step()?
+        rows = q.column_i64(0)
+        sum_k = q.column_i64(1)
+        sum_n = q.column_i64(2)
+    }
+
+    let out = "insert_ns=$insert_ns\n"
+    out.push("index_ns=$index_ns\n")
+    out.push("lookup_ns=$lookup_ns\n")
+    out.push("group_ns=$group_ns\n")
+    out.push("txn_ns=$txn_ns\n")
+    out.push("rows=$rows\n")
+    out.push("sum_k=$sum_k\n")
+    out.push("sum_n=$sum_n\n")
+    out.push("lookup_sum=$lookup_sum\n")
+    out.push("group_count=$group_count\n")
+    out.push("group_rows=$group_rows\n")
+    out.push("group_sum=$group_sum\n")
+    out
+}
+
+pub fn main() -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+    provide { bloody_sqlite.DbFlat } {
+        let out = try {
+            let s = run_work("ours.db")?
+            let other = count_other("bsqlite.db")?
+            s.push("other_rows=$other\n")
+            s
+        } catch {
+            bloody_sqlite.DbError { code, text } => "error sqlite $code: $text\n",
+            std.sys.IoError { .. } => "error io\n",
+        }
+        let ok = try { std.sys.Stdio.write_out(std.bytes.of_str(out))?; true } catch { std.sys.IoError { .. } => false }
+        if ok { 0 } else { 1 }
+    }
+}

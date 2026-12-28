@@ -10,3 +10,11 @@ Checks — bash docs/research/blood-sqlite/spike.sh passed on macOS. bash tools/
 Review — S1 passes independent review. The previous skipped-coverage finding is resolved. No blocking standards or specification issues remain.
 
 Risks — Native Linux performance and thread behavior remain unverified. Linux execution used amd64 emulation and cross-compiled Go clients. Echo measurements exclude SQLite and row decoding. Concurrent SQLite operations remain serialized until F2.
+
+## S2 — Completed S2 and fixed the symlink failure path. The integrity check rejects symlink roots before entering them and verifies both copies before modification. Added a regression test. The pinned local fork, license, provenance and offline build remain intact. QFA’s default is unchanged. No Git writes or publication.
+
+Checks — Reproduced the previous symlink acceptance using a disposable fixture. The fixed gate rejected the copied absolute symlink and left its target unchanged. bash tools/blood-sqlite/checks/S2.sh passed on macOS arm64 with all 22 upstream tests passing, zero skips and two byte-identical offline builds. Both examples passed. diff -ru against the verified upstream archive was clean. Both compiler archive digests matched. The offline CGO_ENABLED=0 Go build succeeded with modernc.org/sqlite v1.57.0. Shell syntax and git diff HEAD --check passed.
+
+Review — S2 passes independent review. The previous symlink failure is resolved. No blocking standards or specification findings remain.
+
+Risks — Linux amd64 execution remains unverified for S2. Offline builds require the pinned compiler archive and native toolchain. The imported SQLite 3.45.1 wrapper remains unsuitable for concurrent production use pending F1 and F2.

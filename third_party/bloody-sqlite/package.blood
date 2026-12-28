@@ -1,0 +1,12 @@
+Package {
+    name: "bloody_sqlite"
+    version: "0.1.0"
+    ffi: Ffi {
+        symbols: ["bsq_*"]
+        common: Link {
+            c_sources: ["src/c/db_flat.c", "src/c/db_sqlite.c"]
+            include_dirs: ["vendor/sqlite"]
+            c_flags: ["-O3", "-w"]
+        }
+    }
+}

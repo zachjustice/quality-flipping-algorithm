@@ -85,3 +85,36 @@ These measurements exclude SQLite, locking, allocation and row decoding.
 The Go loop ranged from 27.70 to 52.55 ns on this Mac across both runs. Linux timings are
 emulator observations only. Native Linux thread behavior and performance
 remain unverified. Measure real rows before deciding batch sizes.
+
+## S2 • Local wrapper baseline
+
+`third_party/bloody-sqlite` is the complete, unmodified contents of
+[cajasmota/bloody-sqlite at a2a4a360babb37e6cf5af8cf574471c9108d0306](https://codeload.github.com/cajasmota/bloody-sqlite/tar.gz/a2a4a360babb37e6cf5af8cf574471c9108d0306)
+with the archive's outer directory stripped. The archive SHA-256 is
+`1b6dff29f63ec7134e401cd4bb8032d9134d2fe61abea687388bf897e7045e05`.
+Keep the MIT LICENSE and the public-domain SQLite notices. The included
+SQLite 3.45.1 comes from the wrapper, with the provenance caveat recorded
+in vendor/sqlite/README.md. Its version test has an empty body. F1 must
+verify the replacement engine independently. Keep this baseline out of
+the default Go build and away from real databases.
+
+For a fresh checkout, install Bash, tar, shasum, diff, cmp, standard Unix
+tools and the S1 native build tools. Stage the matching archive from
+[Blood v0.0.25](https://github.com/anomalyco/blood/releases/tag/v0.0.25)
+in `.scratch/blood-sqlite/` as `blood-0.0.25-macos-arm64.tar.gz` or
+`blood-0.0.25-linux-x86_64.tar.gz`. Use a v3 compiler host on Linux.
+Run `bash tools/blood-sqlite/checks/S2.sh` offline from the root.
+Only the compiler archive is needed. The check validates its digest,
+overrides the upstream 0.0.23 request with the local compiler, disables
+downloads and verdict reuse, and runs the upstream check, tests and
+example in disposable copies with isolated caches.
+
+Keep `tools/blood-sqlite/upstream.sha256` as the import baseline. To audit
+future edits, extract the verified archive with `tar -xzf driver.tar.gz
+--strip-components=1 -C "$clean"` into an empty directory and run
+`diff -ru "$clean" third_party/bloody-sqlite`. Account for intentional
+fork changes separately when extending the gate.
+
+On Darwin arm64 the two example binaries differed with different output
+names. Keeping the basename `example` fixed gave byte-identical binaries
+across independent directories and caches. Both printed `count=3`.
