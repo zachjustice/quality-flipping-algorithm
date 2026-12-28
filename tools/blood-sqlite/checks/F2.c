@@ -67,8 +67,8 @@ static void *worker(void *arg) {
         REQUIRE(!bsq_finalize(s, OUT(ok)));
 
         s = bsq_prepare(db, BYTES("INSERT INTO t VALUES(1)"), OUT(ok));
-        REQUIRE(s && bsq_step(s, OUT(stepped)) == SQLITE_CONSTRAINT);
-        REQUIRE(bsq_finalize(s, OUT(cleanup)) == SQLITE_CONSTRAINT);
+        REQUIRE(s && bsq_step(s, OUT(stepped)) == SQLITE_CONSTRAINT_UNIQUE);
+        REQUIRE(bsq_finalize(s, OUT(cleanup)) == SQLITE_CONSTRAINT_UNIQUE);
         REQUIRE(!bsq_exec(db, BYTES("SELECT 1"), OUT(ok)));
 
         // Inspect earlier results only after other errors and successful cleanup.
@@ -78,8 +78,8 @@ static void *worker(void *arg) {
         REQUIRE(matches(prepared, SQLITE_ERROR, expected));
         snprintf(expected, sizeof expected, "no such column: bad_%d_%d", id, i);
         REQUIRE(matches(executed, SQLITE_ERROR, expected));
-        REQUIRE(matches(cleanup, SQLITE_CONSTRAINT, "UNIQUE constraint failed: t.k"));
-        REQUIRE(matches(stepped, SQLITE_CONSTRAINT, "UNIQUE constraint failed: t.k"));
+        REQUIRE(matches(cleanup, SQLITE_CONSTRAINT_UNIQUE, "UNIQUE constraint failed: t.k"));
+        REQUIRE(matches(stepped, SQLITE_CONSTRAINT_UNIQUE, "UNIQUE constraint failed: t.k"));
         REQUIRE(!bsq_error_code(OUT(ok)));
     }
     REQUIRE(!bsq_close(db, OUT(ok)));

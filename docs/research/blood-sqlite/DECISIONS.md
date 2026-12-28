@@ -166,3 +166,30 @@ Run `bash tools/blood-sqlite/checks/F2.sh` with S2 host prerequisites
 and Clang with ThreadSanitizer. The check instruments both the bridge
 and amalgamation, stresses eight separate handles on one synthetic file,
 then runs the offline Blood gate.
+
+## F3 • Extended results and cleanup
+
+Before F3 a duplicate UNIQUE insert returned 19 in both the bridge result
+and snapshot while SQLite held 2067. Request SQLITE_OPEN_EXRESCODE on
+every open. Use the operation's own return value, since a later call can
+replace the connection diagnostic. Preserve F2's 516-byte snapshot.
+For SQLite failures the full word is the extended code and its low byte
+is the primary code (bsq_error_primary in C, primary_code in Blood).
+Use exact codes for constraints and the primary code for BUSY and LOCKED.
+
+Bit 31 distinguishes wrapper errors from SQLite's nonnegative signed
+results. The previous threshold of 1001 misclassified UNIQUE and PK.
+Use wrapper_code to recover the local ID. The wrapper's interpretation
+of quick_check rows and allocations outside SQLite also carry this tag.
+Only SQLite failures should implement the future Go driver's Code()
+contract. Keep identity errors redacted at the existing journal boundary.
+
+Keep the first failure across cleanup. Each rollback gets separate
+storage, including after SQLite has already rolled back. A failed close
+or integrity check takes precedence over failure to remove the part file.
+
+Run `bash tools/blood-sqlite/checks/F3.sh` with S2 host prerequisites
+and the repository Go toolchain and modules. The gate uses synthetic
+files and the Go reference backend for journal redaction. Shared cache
+is disabled, so exercise extended LOCKED classification with code 262
+in Blood and provoke primary LOCKED with an active reader in C.

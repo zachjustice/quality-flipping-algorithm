@@ -3,9 +3,29 @@
 /// read from the database are copied.
 namespace bloody_sqlite
 
-/// SQLite refused, or a value did not fit. `code` is SQLite's code (100 and 101 are not failures); the codes from
-/// 1001 up are ours, see src/c/db_flat.c. `text` is SQLite's own text for the failure.
+/// SQLite failures carry the full extended code. Bit 31 tags wrapper errors.
+/// Diagnostic text can contain user data and must stay inside the driver.
 pub struct DbError { code: u32, text: str }
+
+/// Zero means the failure did not come from SQLite.
+pub fn primary_code(code: u32) -> u32 {
+    if code >= 0x8000_0000 { return 0 }
+    code % 256
+}
+
+pub fn wrapper_code(code: u32) -> u32 {
+    if code < 0x8000_0000 { return 0 }
+    code - 0x8000_0000
+}
+
+pub fn wrapper_error(id: u32, text: str) -> DbError {
+    DbError { code: 0x8000_0000 + id, text: text.clone() }
+}
+
+pub fn is_contention(code: u32) -> bool {
+    let primary = primary_code(code)
+    primary == 5 || primary == 6
+}
 
 /// The C functions of src/c/db_flat.c. Handles are numbers (0 is none); texts and bytes are (pointer, length) pairs.
 /// Keep DbFlat non-shareable. One owner uses the connection and its statements through cleanup.
@@ -206,7 +226,7 @@ pub fn Stmt.column_f64(s: Stmt, c: u32) -> f64 needs { DbFlat } { DbFlat.column_
 /// A text column, copied. Fails when the stored bytes are not UTF-8.
 pub fn Stmt.column_text(s: Stmt, c: u32) -> str needs { DbFlat } fails { DbError } {
     try { std.text.from_utf8(column_vec(s.handle, c))? } catch {
-        std.Malformed { .. } => fail DbError { code: 1005, text: "column $c is not UTF-8" },
+        std.Malformed { .. } => fail wrapper_error(1005, "column $c is not UTF-8"),
     }
 }
 /// A text or blob column, copied.
@@ -242,7 +262,7 @@ pub fn Db.insert_text_column(db: Db, sql: str, texts: [u8], offsets: [u32]) need
 
 /// Makes `to` a copy of `from`: a clone that shares its pages with `from` where the file system can (macOS
 /// clonefile, Linux FICLONE), else a byte copy. True when it is a clone. `to` must not exist. `force_copy` skips the clone.
-/// Fails with DbError (code 1007 or 1008 for a copy that could not be read or written); no copy is left behind then.
+/// Fails with DbError (wrapper code 1007 or 1008 for a copy that could not be read or written); no copy is left behind then.
 pub fn copy_file(from: str, to: str, force_copy: bool) -> bool needs { DbFlat } fails { DbError } {
     let flag: u32 = 0
     if force_copy { flag = 1 }
@@ -263,13 +283,21 @@ pub fn Db.open_part_copy(path: str, force_copy: bool) -> Db needs { DbFlat, std.
     Db { handle: h, path: path.clone(), part }
 }
 
+// A filesystem failure during cleanup must not replace a prior database failure.
+priv fn discard_part(part: str) needs { std.sys.Fs } {
+    let _ = try { std.sys.Fs.remove(part.clone())?; true } catch { std.sys.IoError { .. } => false }
+}
+
 /// Closes the database. A new file that was not finished is removed with its part.
 pub fn Db.close(move db: Db) needs { DbFlat, std.sys.Fs } fails { DbError, std.sys.IoError } {
     let Db { handle, part, .. } = move db
     let err: [u8; 516] = [0; 516]
     let rc = DbFlat.close(handle, mut err)
+    if rc != 0 {
+        if part != "" { discard_part(part) }
+        check_rc(rc, err)?
+    }
     if part != "" && std.sys.Fs.exists(part)? { std.sys.Fs.remove(part)? }
-    check_rc(rc, err)?
 }
 
 /// `PRAGMA quick_check` on an open connection, through that connection: "" when the file is whole, else what SQLite
@@ -291,17 +319,17 @@ pub fn Db.finish(move db: Db, check: bool = true) needs { DbFlat, std.sys.Clock,
     let err: [u8; 516] = [0; 516]
     if part == "" {
         let _ = DbFlat.close(handle, mut err)
-        fail DbError { code: 1004, text: "finish is for a file made with Db.open_new; close this one" }
+        fail wrapper_error(1004, "finish is for a file made with Db.open_new; close this one")
     }
     let rc = DbFlat.close(handle, mut err)
     if rc != 0 {
-        if std.sys.Fs.exists(part)? { std.sys.Fs.remove(part)? }
+        discard_part(part)
         check_rc(rc, err)?
     }
     if check {
         let (code, text) = verdict_of(part)
         if code != 0 {
-            if std.sys.Fs.exists(part)? { std.sys.Fs.remove(part)? }
+            discard_part(part)
             fail DbError { code, text }
         }
     }
@@ -344,7 +372,8 @@ priv fn verdict(h: u64) -> (u32, str) needs { DbFlat } {
     }
     let _ = DbFlat.finalize(s, mut err)
     if rows == 1 && first == "ok" { return (0, "") }
-    (11, "quick_check found $rows rows; first: $first")
+    // SQLite returned rows successfully. The wrapper rejected their contents.
+    (0x8000_0000 + 11, "quick_check found $rows rows; first: $first")
 }
 
 /// Renames `from` over `to`. A file that another program holds for a moment (a virus scanner, an open reader)

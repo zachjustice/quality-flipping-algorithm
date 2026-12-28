@@ -179,14 +179,14 @@ test "finish refuses a file that was not made with open_new, and closes it" {
         defer std.test.TempDir.close(move t)?
         let dir = std.test.TempDir.path(t)
         let db = Db.open_edit("$dir/edit.db")?
-        let out = try { db.finish()?; "finished" } catch { DbError { code, .. } => "$code", std.sys.IoError { path, kind } => "io|$path|$kind" }
+        let out = try { db.finish()?; "finished" } catch { DbError { code, .. } => "${wrapper_code(code)}", std.sys.IoError { path, kind } => "io|$path|$kind" }
         assert out == "1004"
         let w = Db.open_edit("$dir/read.db")?
         let made = try { w.exec("CREATE TABLE n(a INTEGER)")?; "ok" } catch { DbError { code, text } => "$code|$text" }
         assert made == "ok"
         w.close()?
         let r = Db.open_read("$dir/read.db")?
-        let ro = try { r.finish()?; "finished" } catch { DbError { code, .. } => "$code", std.sys.IoError { path, kind } => "io|$path|$kind" }
+        let ro = try { r.finish()?; "finished" } catch { DbError { code, .. } => "${wrapper_code(code)}", std.sys.IoError { path, kind } => "io|$path|$kind" }
         assert ro == "1004"
     }
 }
@@ -204,7 +204,7 @@ test "finish checks a kept-ids part and removes it unless the caller turns the c
         let checked = Db.open_new(final)?
         let broken = try { write_broken_checked(checked)?; "ok" } catch { DbError { code, text } => "$code|$text" }
         assert broken == "ok"
-        let out = try { checked.finish()?; "finished" } catch { DbError { code, text } => "$code|$text", std.sys.IoError { path, kind } => "io|$path|$kind" }
+        let out = try { checked.finish()?; "finished" } catch { DbError { code, text } => "${wrapper_code(code)}|$text", std.sys.IoError { path, kind } => "io|$path|$kind" }
         assert out.starts_with("11|")
         assert present(final) == "yes"
         assert present("$final.part") == "no"
@@ -237,7 +237,7 @@ test "finish removes a new file that fails quick_check, and reports why" {
             "ok"
         } catch { DbError { code, text } => "$code|$text" }
         assert made == "ok"
-        let out = try { db.finish()?; "finished" } catch { DbError { code, text } => "$code|$text", std.sys.IoError { path, kind } => "io|$path|$kind" }
+        let out = try { db.finish()?; "finished" } catch { DbError { code, text } => "${wrapper_code(code)}|$text", std.sys.IoError { path, kind } => "io|$path|$kind" }
         assert out.starts_with("11|")
         assert present(final) == "no"
         assert present("$final.part") == "no"
@@ -410,9 +410,9 @@ test "insert_columns refuses values that are not whole rows, and a statement wit
         defer db.close()?
         db.exec("CREATE TABLE c(a INTEGER, b INTEGER)")?
         let short: Vec<u32> = [1, 2, 3]
-        let a = try { db.insert_columns_u32("INSERT INTO c VALUES (?1, ?2)", 2, short)?; "ok" } catch { DbError { code, .. } => "$code" }
+        let a = try { db.insert_columns_u32("INSERT INTO c VALUES (?1, ?2)", 2, short)?; "ok" } catch { DbError { code, .. } => "${wrapper_code(code)}" }
         let w: Vec<u32> = [1, 2, 3, 4]
-        let b = try { db.insert_columns_u32("INSERT INTO c(a) VALUES (?1)", 2, w)?; "ok" } catch { DbError { code, .. } => "$code" }
+        let b = try { db.insert_columns_u32("INSERT INTO c(a) VALUES (?1)", 2, w)?; "ok" } catch { DbError { code, .. } => "${wrapper_code(code)}" }
         assert a == "1002"
         assert b == "1002"
         assert count_rows(db, "c")? == 0
@@ -446,9 +446,9 @@ test "insert_text_column refuses offsets that go backwards or do not cover the b
         db.exec("CREATE TABLE s(t TEXT)")?
         let bytes = std.bytes.of_str("abcd")
         let back: Vec<u32> = [0, 3, 2, 4]
-        let a = try { db.insert_text_column("INSERT INTO s VALUES (?1)", bytes, back)?; "ok" } catch { DbError { code, .. } => "$code" }
+        let a = try { db.insert_text_column("INSERT INTO s VALUES (?1)", bytes, back)?; "ok" } catch { DbError { code, .. } => "${wrapper_code(code)}" }
         let short: Vec<u32> = [0, 3]
-        let b = try { db.insert_text_column("INSERT INTO s VALUES (?1)", bytes, short)?; "ok" } catch { DbError { code, .. } => "$code" }
+        let b = try { db.insert_text_column("INSERT INTO s VALUES (?1)", bytes, short)?; "ok" } catch { DbError { code, .. } => "${wrapper_code(code)}" }
         assert a == "1002"
         assert b == "1002"
         assert count_rows(db, "s")? == 0
@@ -517,4 +517,55 @@ test "real values, rollback, changes and last row id agree with SQLite" {
         assert count_rows(db, "r")? == 7
         assert db.changes() == 1
     }
+}
+
+test "step and cleanup each report the statement failure" {
+    provide { DbFlat, std.sys.Host } {
+        let t = std.test.TempDir.with_prefix("db")?
+        defer std.test.TempDir.close(move t)?
+        let db = Db.open_edit("${std.test.TempDir.path(t)}/step.db")?
+        defer db.close()?
+        db.exec("CREATE TABLE x(a UNIQUE); INSERT INTO x VALUES(1)")?
+        let s = db.prepare("INSERT INTO x VALUES(1)")?
+        let step = try { let _ = s.step()?; "ok" } catch {
+            DbError { code, text } => "${primary_code(code)}|$code|$text"
+        }
+        let reset = try { s.reset()?; "ok" } catch { DbError { code, text } => "$code|$text" }
+        let again = try { let _ = s.step()?; "ok" } catch { DbError { code, .. } => "$code" }
+        let final = try { s.finalize()?; "ok" } catch { DbError { code, text } => "$code|$text" }
+        assert step == "19|2067|UNIQUE constraint failed: x.a"
+        assert reset == "2067|UNIQUE constraint failed: x.a"
+        assert again == "2067"
+        assert final == "2067|UNIQUE constraint failed: x.a"
+    }
+}
+
+test "deferred commit failure survives rollback and another error" {
+    provide { DbFlat, std.sys.Host } {
+        let t = std.test.TempDir.with_prefix("db")?
+        defer std.test.TempDir.close(move t)?
+        let db = Db.open_edit("${std.test.TempDir.path(t)}/commit.db")?
+        defer db.close()?
+        db.exec("PRAGMA foreign_keys=ON; CREATE TABLE p(id INTEGER PRIMARY KEY); CREATE TABLE c(id REFERENCES p DEFERRABLE INITIALLY DEFERRED)")?
+        db.begin()?
+        db.exec("INSERT INTO c VALUES(1)")?
+        let original = try { db.commit()?; "ok" } catch {
+            DbError { code, text } => {
+                db.rollback()?
+                let cleanup = try { db.rollback()?; "ok" } catch { DbError { code, .. } => "$code" }
+                assert cleanup == "1"
+                "${primary_code(code)}|$code|$text"
+            },
+        }
+        assert original == "19|787|FOREIGN KEY constraint failed"
+        assert count_rows(db, "c")? == 0
+    }
+}
+
+test "contention uses the SQLite family only" {
+    assert is_contention(5) && is_contention(517)
+    assert is_contention(6) && is_contention(262)
+    assert !is_contention(2067) && wrapper_code(2067) == 0
+    let e = wrapper_error(5, "not busy")
+    assert primary_code(e.code) == 0 && !is_contention(e.code)
 }

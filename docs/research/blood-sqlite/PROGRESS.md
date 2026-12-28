@@ -34,3 +34,11 @@ Checks — Reproduced the baseline error overwrite and THREADSAFE=0. The initial
 Review — F2 passes independent read-only review. No blocking standards or specification findings across all ten changed and new files.
 
 Risks — Initial connection setup is serialized across files, so a busy setup may delay another open. ThreadSanitizer ran on macOS arm64. Linux regression coverage used amd64 emulation. Extended error classification remains F3.
+
+## F3 — F3 preserves extended SQLite codes and original errors through cleanup and rollback. Corrected the wrapper test to independently expect 0x800003eb and removed the static-message assertion. No Git writes.
+
+Checks — A scratch mutation moving the wrapper tag to bit 30 passed the old test and failed the corrected test. F3.sh passed all five constraint types, cleanup, deferred COMMIT, rollback, contention and Go redaction checks. F2.sh passed 2,000 ThreadSanitizer rounds. Both gates passed 25/25 Blood tests with zero skips and reproducible offline builds. Fork checksums, shell syntax and git diff HEAD --check passed.
+
+Review — F3 passes independent read-only review. The previous wrapper-test finding is resolved. No blocking standards or specification findings remain.
+
+Risks — Verified on macOS arm64 only. Extended LOCKED classification uses synthetic code 262. Identity redaction was exercised through the Go reference backend. Part-file removal failure after an integrity failure lacks direct regression coverage.

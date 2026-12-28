@@ -2,7 +2,7 @@
 // texts and bytes as (pointer, length). Each caller owns its connection and all statements through
 // completion, including cleanup. Lifetime operations (close, finalize) require exclusive access.
 // Distinct connections may run concurrently.
-// Codes: 0 is success; SQLite's own codes otherwise (100 = a row, 101 = done); ours start at 1001.
+// Codes: 0 is success; SQLite's own codes otherwise (100 = a row, 101 = done); bit 31 tags wrapper failures.
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -13,9 +13,13 @@
 #include "win.h"
 #endif
 
-#define BSQ_BAD_ARG 1001     // a null or too long argument, or a mode that does not exist
-#define BSQ_BAD_SHAPE 1002   // values that do not fit the statement: wrong count, or offsets out of order
-#define BSQ_NO_STATEMENT 1003 // the text holds no statement (only spaces or a comment)
+// SQLite returns nonnegative signed ints. Keep its extended result intact.
+#define BSQ_WRAPPER_BIT UINT32_C(0x80000000)
+#define BSQ_WRAPPER(n) (BSQ_WRAPPER_BIT | (n))
+#define BSQ_NO_MEMORY BSQ_WRAPPER(7) // allocation in this bridge
+#define BSQ_BAD_ARG BSQ_WRAPPER(1001)     // a null or too long argument, or a mode that does not exist
+#define BSQ_BAD_SHAPE BSQ_WRAPPER(1002)   // values that do not fit the statement: wrong count, or offsets out of order
+#define BSQ_NO_STATEMENT BSQ_WRAPPER(1003) // the text holds no statement (only spaces or a comment)
 
 // Blood supplies a fresh byte slice per operation. Use memcpy because it may be unaligned.
 // The snapshot is valid after cleanup and independent of the thread and connection.
@@ -35,6 +39,12 @@ uint32_t bsq_error_code(const uint8_t *data, size_t len) {
   if (!data || len < BSQ_ERROR_SIZE) return BSQ_BAD_ARG;
   memcpy(&code, data, sizeof code);
   return code;
+}
+
+// Zero means this failure has no SQLite primary code.
+uint32_t bsq_error_primary(const uint8_t *data, size_t len) {
+  uint32_t code = bsq_error_code(data, len);
+  return (code & BSQ_WRAPPER_BIT) ? 0 : code & 0xff;
 }
 
 static uint32_t fail_db(ErrorOut err, sqlite3 *db, int rc) {
@@ -95,13 +105,13 @@ uint64_t bsq_open(const uint8_t *path, size_t pn, uint32_t mode, uint8_t *error,
   ErrorOut err = {error, cap};
   if (!path || pn == 0 || pn > 4000 || mode > 2) { fail_code(err, BSQ_BAD_ARG, "bad path or mode"); return 0; }
   char *raw = cstring(path, pn);
-  if (!raw) { fail_code(err, SQLITE_NOMEM, "out of memory"); return 0; }
+  if (!raw) { fail_code(err, BSQ_NO_MEMORY, "out of memory"); return 0; }
   char *p = open_db_path(raw);
   free(raw);
-  if (!p) { fail_code(err, SQLITE_NOMEM, "out of memory"); return 0; }
+  if (!p) { fail_code(err, BSQ_NO_MEMORY, "out of memory"); return 0; }
   int flags = mode == 1 ? SQLITE_OPEN_READONLY : (SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE);
   sqlite3 *db = NULL;
-  int rc = sqlite3_open_v2(p, &db, flags | SQLITE_OPEN_FULLMUTEX, NULL);
+  int rc = sqlite3_open_v2(p, &db, flags | SQLITE_OPEN_FULLMUTEX | SQLITE_OPEN_EXRESCODE, NULL);
   free(p);
   if (rc != SQLITE_OK) { fail_db(err, db, rc); sqlite3_close(db); return 0; }
   sqlite3_busy_timeout(db, 5000);
@@ -131,7 +141,7 @@ uint32_t bsq_exec(uint64_t h, const uint8_t *sql, size_t n, uint8_t *error, size
   sqlite3 *db = (sqlite3 *)(uintptr_t)h;
   LOCK_DB(db);
   char *s = cstring(sql, n);
-  if (!s) return fail_code(err, SQLITE_NOMEM, "out of memory");
+  if (!s) return fail_code(err, BSQ_NO_MEMORY, "out of memory");
   int rc = sqlite3_exec(db, s, NULL, NULL, NULL);
   free(s);
   return rc == SQLITE_OK ? 0 : fail_db(err, db, rc);
@@ -340,10 +350,10 @@ uint32_t bsq_insert_text(uint64_t h, const uint8_t *sql, size_t sn, const uint8_
 static uint32_t copy_bytes(ErrorOut err, const char *from, const char *to) {
   wchar_t wf[BSQ_PATH_MAX], wt[BSQ_PATH_MAX];
   char why[256];
-  if (!bsq_win_wide(from, wf, BSQ_PATH_MAX, 1, why, sizeof why)) return fail_code(err, 1007, "the file to copy cannot be read");
-  if (GetFileAttributesW(wf) == INVALID_FILE_ATTRIBUTES) return fail_code(err, 1007, "the file to copy cannot be read");
-  if (!bsq_win_wide(to, wt, BSQ_PATH_MAX, 1, why, sizeof why)) return fail_code(err, 1008, "the copy cannot be created");
-  if (!CopyFileW(wf, wt, TRUE)) return fail_code(err, 1008, "the copy cannot be created");
+  if (!bsq_win_wide(from, wf, BSQ_PATH_MAX, 1, why, sizeof why)) return fail_code(err, BSQ_WRAPPER(1007), "the file to copy cannot be read");
+  if (GetFileAttributesW(wf) == INVALID_FILE_ATTRIBUTES) return fail_code(err, BSQ_WRAPPER(1007), "the file to copy cannot be read");
+  if (!bsq_win_wide(to, wt, BSQ_PATH_MAX, 1, why, sizeof why)) return fail_code(err, BSQ_WRAPPER(1008), "the copy cannot be created");
+  if (!CopyFileW(wf, wt, TRUE)) return fail_code(err, BSQ_WRAPPER(1008), "the copy cannot be created");
   return 0;
 }
 #else
@@ -361,25 +371,25 @@ static uint32_t copy_bytes(ErrorOut err, const char *from, const char *to) {
 
 static uint32_t copy_bytes(ErrorOut err, const char *from, const char *to) {
   int in = open(from, O_RDONLY);
-  if (in < 0) return fail_code(err, 1007, "the file to copy cannot be read");
+  if (in < 0) return fail_code(err, BSQ_WRAPPER(1007), "the file to copy cannot be read");
   int out = open(to, O_WRONLY | O_CREAT | O_EXCL, 0644);
-  if (out < 0) { close(in); return fail_code(err, 1008, "the copy cannot be created"); }
+  if (out < 0) { close(in); return fail_code(err, BSQ_WRAPPER(1008), "the copy cannot be created"); }
   char buf[16384];
   uint32_t rc = 0;
   for (;;) {
     ssize_t n = read(in, buf, sizeof buf);
-    if (n < 0) { rc = fail_code(err, 1007, "the file to copy cannot be read"); break; }
+    if (n < 0) { rc = fail_code(err, BSQ_WRAPPER(1007), "the file to copy cannot be read"); break; }
     if (n == 0) break;
     ssize_t off = 0;
     while (off < n) {
       ssize_t w = write(out, buf + off, (size_t)(n - off));
-      if (w <= 0) { rc = fail_code(err, 1008, "the copy cannot be written"); break; }
+      if (w <= 0) { rc = fail_code(err, BSQ_WRAPPER(1008), "the copy cannot be written"); break; }
       off += w;
     }
     if (rc) break;
   }
   close(in);
-  if (close(out) != 0 && !rc) rc = fail_code(err, 1008, "the copy cannot be written");
+  if (close(out) != 0 && !rc) rc = fail_code(err, BSQ_WRAPPER(1008), "the copy cannot be written");
   if (rc) unlink(to);
   return rc;
 }
@@ -389,7 +399,7 @@ uint32_t bsq_clone(const uint8_t *src, size_t sn, const uint8_t *dst, size_t dn,
   ErrorOut err = {error, cap};
   if (!src || !dst || sn == 0 || dn == 0 || sn > 4000 || dn > 4000) return fail_code(err, BSQ_BAD_ARG, "bad path for a copy");
   char *a = cstring(src, sn), *b = cstring(dst, dn);
-  if (!a || !b) { free(a); free(b); return fail_code(err, SQLITE_NOMEM, "out of memory"); }
+  if (!a || !b) { free(a); free(b); return fail_code(err, BSQ_NO_MEMORY, "out of memory"); }
   uint32_t rc;
   if (!force_copy) {
 #if defined(_WIN32)
