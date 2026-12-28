@@ -18,6 +18,10 @@ go test -parallel 4 ./... -count=1
   it. The browser journeys and `tools/qa` refuse anything else. The suite
   tests that binary, not your working tree, so rebuild it
   (`go build -o bin/flip ./cmd/flip` from the root) after every Go change.
+- To run the production market scorer, build it with
+  `deploy/build-scorer.sh bin/flip-score` from the repo root and export
+  `FLIP_BLOOD_SCORER=$PWD/../bin/flip-score` from `e2e/`. The CI CLI suite
+  uses Blood. With the variable unset, the same tests exercise Go.
 - Without `FLIP_CADDY_BIN`, `deploy_caddy_test.go` skips. CI sets it.
 - Backup tests build the `age` CLI from the root `go.mod`, so they need only
   the Go toolchain.
@@ -36,9 +40,10 @@ go test . -run 'TestProductionBrowserJourneys/^history$/desktop-1440' # one brow
 No test reaches the real Wiki, Stripe, mail relay or backup storage. Each
 process gets a fake (or a closed port) for each, and `Workdir.Env` drops
 inherited variables that could reach real storage or change a result
-(`isolatedEnvVars`, `harness/cli.go`). To prove it, run the suite from the
-same shell with outbound traffic sent to a dead proxy. The module cache must
-already be warm:
+(`isolatedEnvVars`, `harness/cli.go`). Browser journeys pin the market to
+a closed loopback port. Manual QA still accepts `FLIP_API_BASE`, and the local
+load harness serves its own Wiki fixture. To verify isolation, warm the
+module cache and send outbound traffic to a dead proxy.
 
 ```sh
 ALL_PROXY=http://127.0.0.1:1 HTTPS_PROXY=http://127.0.0.1:1 \
@@ -278,11 +283,12 @@ FLIP_BIN="$PWD/../bin/flip" go run ./tools/load -smoke -out load-smoke.md  # a f
 ```
 
 By default it loads a disposable `tools/qa` deployment with the fake Wiki and
-never opens the operator's journal. Its memory samples are `flip web`'s and
-the scorer's together, on either target, since the cycle's peak moved to the
-scorer but stays on the host. The memory gates judge each sample's sum, and the
-report lists each process beside it. A sample that cannot read both processes
-leaves the memory gates `NOT MEASURED`. Scheduler cycles and their
+never opens the operator's journal. Set `FLIP_BLOOD_SCORER` as in
+[Running](#running) to include the worker locally. On either target the
+memory gates sum both services. The scorer's reading includes live children
+found by `pgrep`, so a worker that starts and exits between samples can escape
+measurement. A sample that cannot read both main processes leaves the memory
+gates `NOT MEASURED`. Scheduler cycles and their
 `market pass` lines come from the scorer's output. `-keep` keeps the workdir
 for inspection.
 On a remote host with `-ssh`, each memory read also samples `flip-web` and

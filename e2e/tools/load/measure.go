@@ -133,7 +133,7 @@ type missedSample struct {
 	Reason string
 }
 
-// processMemory is one process's resident and swapped memory.
+// processMemory includes a scorer's live workers in its resident and swapped memory.
 type processMemory struct {
 	KiB, SwapKiB int64
 	SwapUnknown  bool
@@ -141,6 +141,12 @@ type processMemory struct {
 
 func (m rssSample) total() int64     { return m.KiB + m.SwapKiB }
 func (p processMemory) total() int64 { return p.KiB + p.SwapKiB }
+
+func (p *processMemory) add(worker processMemory) {
+	p.KiB += worker.KiB
+	p.SwapKiB += worker.SwapKiB
+	p.SwapUnknown = p.SwapUnknown || worker.SwapUnknown
+}
 
 // bothProcesses is one sample from flip web's and the scorer's readings,
 // which each read must supply: a sample missing either would be a smaller

@@ -1,0 +1,99 @@
+// Adapted from Go 1.26.12, src/math/{pow.go,exp_arm64.s,exp_amd64.s}.
+// Copyright 2009, 2010, 2017 The Go Authors. All rights reserved.
+// Distributed under the BSD terms in GO-LICENSE.
+namespace scoring
+
+// Pow's fractional argument is bounded by half of ln(2). Evaluate the
+// architecture-specific Exp approximation with the same rounding as Go.
+priv fn decay_arm(x: f64) -> f64 {
+    if x.abs() < 3.725290298461914e-9 { return 1.0 + x }
+    // At the negative endpoint Go rounds the reduced exponent down to
+    // -1. Recover the remainder with its high and low parts of ln(2).
+    let edge = x == -0.34657359027997265471
+    let hi = if edge { x + 6.93147180369123816490e-1 } else { x }
+    let lo = if edge { -1.90821492927058770002e-10 } else { 0.0 }
+    let r = hi - lo
+    let t = r * r
+    let p = std.f64.fma(t, 4.13813679705723846039e-8, -1.65339022054652515390e-6)
+    p = std.f64.fma(t, p, 6.61375632143793436117e-5)
+    p = std.f64.fma(t, p, -2.77777777770155933842e-3)
+    p = std.f64.fma(t, p, 1.66666666666666657415e-1)
+    let c = std.f64.fma(-t, p, r)
+    let v = 1.0 - ((lo - r * c / (2.0 - c)) - hi)
+    if edge { v * 0.5 } else { v }
+}
+
+priv fn exp_mul_add(arch: Arithmetic, x: f64, y: f64, z: f64) -> f64 {
+    if arch is .X86_64Fma { std.f64.fma(x, y, z) } else { x * y + z }
+}
+
+// On amd64 the reduced exponent rounds to zero even at ±ln(2)/2.
+// Go evaluates expm1(x/16) and doubles the argument four times. Only
+// the polynomial and the final addition of 1 use FMA when available.
+priv fn decay_amd64(x: f64, arch: Arithmetic) -> f64 {
+    let r = x / 16.0
+    let p: f64 = 1.0 / 40320.0
+    p = exp_mul_add(arch, r, p, 1.0 / 5040.0)
+    p = exp_mul_add(arch, r, p, 1.0 / 720.0)
+    p = exp_mul_add(arch, r, p, 1.0 / 120.0)
+    p = exp_mul_add(arch, r, p, 1.0 / 24.0)
+    p = exp_mul_add(arch, r, p, 1.0 / 6.0)
+    p = exp_mul_add(arch, r, p, 0.5)
+    p = r * exp_mul_add(arch, r, p, 1.0)
+    for _ in 0..3 { p *= 2.0 + p }
+    exp_mul_add(arch, p, 2.0 + p, 1.0)
+}
+
+pub fn decay_weight(ts: f64, now: f64, half_life: f64, arch: Arithmetic) -> f64 {
+    if half_life <= 0.0 || ts >= now { return 1.0 }
+    let y = ((now - ts) / 3600.0) / half_life
+    if y >= 1075.0 { return 0.0 }
+    if y == 0.5 { return std.f64.sqrt(0.5) }
+    let whole = y.floor()
+    let frac = y - whole
+    if frac > 0.5 {
+        frac -= 1.0
+        whole += 1.0
+    }
+    let x = frac * -0.69314718055994530942
+    let m = if arch is .Aarch64 { decay_arm(x) } else { decay_amd64(x, arch) }
+    if whole > 1022.0 {
+        return (m * std.f64.from_bits((1076 - whole.to_u64()) << 52)) / 9007199254740992.0
+    }
+    m * std.f64.from_bits((1023 - whole.to_u64()) << 52)
+}
+
+// Adapted from Go 1.26.12, src/math/{log.go,log_amd64.s}. The constants
+// and polynomial derive from FreeBSD libmsun, with this notice.
+//
+// Copyright (C) 1993 by Sun Microsystems, Inc. All rights reserved.
+//
+// Developed at SunPro, a Sun Microsystems, Inc. business.
+// Permission to use, copy, modify, and distribute this
+// software is freely granted, provided that this notice
+// is preserved.
+//
+// OU calls this with 0 < 1 + beta < 1. A last-bit difference can
+// change the inclusive comparison with the sell deadline.
+pub fn retention_log(x: f64, arch: Arithmetic) -> f64 {
+    if !(x > 0.0 && x <= 1.0) { return std.f64.NAN }
+    let k: f64 = 0.0
+    let f = x
+    while f < 0.7071067811865475244 {
+        f *= 2.0
+        k -= 1.0
+    }
+    f -= 1.0
+    let s = f / (2.0 + f)
+    let s2 = s * s
+    let s4 = s2 * s2
+    let odd = mul_add(arch, s4, 1.479819860511658591e-1, 1.818357216161805012e-1)
+    odd = mul_add(arch, s4, odd, 2.857142874366239149e-1)
+    odd = mul_add(arch, s4, odd, 6.666666666666735130e-1)
+    let even = mul_add(arch, s4, 1.531383769920937332e-1, 2.222219843214978396e-1)
+    even = mul_add(arch, s4, even, 3.999999999940941908e-1)
+    let r = mul_add(arch, s2, odd, s4 * even)
+    let correction = mul_add(arch, s, mul_add(arch, 0.5 * f, f, r), k * 1.9082149292705877e-10)
+    let tail = mul_add(arch, 0.5 * f, f, -correction) - f
+    mul_add(arch, k, 6.931471803691238e-1, -tail)
+}

@@ -1,0 +1,29 @@
+namespace scoring
+
+test "a fractional second keeps the first bucket at the inclusive lookback boundary" {
+    let raw = Series {
+        start: 900.0, bucket: 300.0,
+        bid: [3.0, 4.0, 5.0], ask: [8.0, 9.0, 10.0],
+        bid_vol: [1.0, 1.0, 1.0], ask_vol: [2.0, 2.0, 2.0],
+    }
+    let s = lookback(raw, 86400.0 + 1200.75)
+    assert s.start == 1200.0 && s.bid.len() == 2 && s.bid[0] == 4.0
+}
+
+test "a priced but inactive side fails positive net, a missing side fails data" {
+    let item = Item {
+        id: 1, limit: 10, exempt: false,
+        five: Series {
+            start: 90000.0, bucket: 300.0,
+            bid: [100.0], ask: [110.0], bid_vol: [0.0], ask_vol: [1.0],
+        },
+        hourly: Series {
+            start: 90000.0, bucket: 3600.0, bid: [], ask: [], bid_vol: [], ask_vol: [],
+        },
+    }
+    let ctx = ScoringContext { now: 90000.0, arch: .Aarch64 }
+    let inactive = prepare(item, ctx)?
+    assert inactive.stats.has_data && inactive.candidates.is_empty()
+    item.five.bid[0] = std.f64.NAN
+    assert !prepare(item, ctx)?.stats.has_data
+}

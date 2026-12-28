@@ -70,6 +70,12 @@ check() {
 }
 
 check 'server source' deploy internal/x/x.go
+check 'Blood worker source' deploy internal/bloodscore/worker/score.blood
+check 'Blood worker manifest' deploy internal/bloodscore/worker/package.blood
+check 'Blood compiler pin or build flags' deploy deploy/build-scorer.sh
+check 'Blood worker notices' deploy internal/bloodscore/worker/NOTICE
+check 'Blood worker license' deploy internal/bloodscore/worker/GO-LICENSE
+check 'Blood worker tests' skip internal/bloodscore/worker/score_tests.blood
 check 'unbuilt server source' skip internal/y/y.go
 check 'nested unbuilt package' skip internal/x/sub/sub.go
 check 'build-excluded source' skip internal/x/ignored.go

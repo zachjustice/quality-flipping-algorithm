@@ -65,8 +65,8 @@ type Inputs struct {
 	Latest       map[int64]evaluate.Latest
 }
 
-// Scorer is the model pass Score runs once per item. Production passes
-// evaluate.EvaluateGlobal; a test may count calls.
+// Scorer returns one global evaluation per measurement with fetched history,
+// in measurement order. It may price the item or check precomputed facts.
 type Scorer func(item evaluate.ItemMeta, s5m, s1h series.MarketSeries, latest *evaluate.Latest, cfg *config.Config, now float64) evaluate.Evaluation
 
 // Snapshot is one tier's shared Market Snapshot. Its fields are unexported

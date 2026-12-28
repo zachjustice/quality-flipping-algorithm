@@ -237,3 +237,30 @@ func TestScorerReadyJudgesTheCurrentGenerationAsFlipWebWould(t *testing.T) {
 	}
 	notReady("oversized generation", ready(nil, marketFixtureNow), "size limit")
 }
+
+// A configured worker must never fall back to Go or publish a partial
+// generation. Switching back to Go on restart reuses the same directory.
+func TestScorerRejectsIncompleteBloodBatchAndRecoversOnRestart(t *testing.T) {
+	t.Parallel()
+	w := harness.NewWorkdir(t)
+	w.WriteConfig(t, marketFixtureConfig())
+	fw := harness.NewFakeWiki(t, "testdata/wiki")
+	path := w.Path("flip-score")
+	if err := os.WriteFile(path, []byte("#!/bin/sh\ncat >/dev/null\necho QFA1\n"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	broken := w.StartScorer(t, fw.BaseURL(), marketFixtureNow, map[string]string{"FLIP_BLOOD_SCORER": path})
+	n := w.WaitForPublishedGeneration(t, broken, 1, scorerWait)
+	broken.Stop()
+	ready := func() harness.Result {
+		return w.RunRawEnv(t, nil, "", marketFixtureNow, "scorer", "ready")
+	}
+	if r := ready(); r.ExitCode != 1 || !strings.Contains(broken.Stderr(), "Blood market scoring") {
+		t.Fatalf("truncated worker output: ready %+v, scorer log %s", r, broken.Output())
+	}
+	control := w.StartScorer(t, fw.BaseURL(), marketFixtureNow, map[string]string{"FLIP_BLOOD_SCORER": ""})
+	w.WaitForPublishedGeneration(t, control, n+1, scorerWait)
+	if r := ready(); r.ExitCode != 0 {
+		t.Fatalf("control did not restore a usable generation: %+v, scorer log %s", r, control.Output())
+	}
+}

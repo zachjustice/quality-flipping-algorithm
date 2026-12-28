@@ -1,8 +1,8 @@
 package main
 
 // pipeline.go is the fetch/prefilter/evaluate/allocate pipeline used by
-// `flip scorer`, flip web's on-demand Quotes and `flip explain`. Keeping one
-// copy of the scoring path prevents those consumers from drifting apart.
+// `flip scorer`, flip web's on-demand Quotes and `flip explain`. The scheduled
+// batch and the one-item Go model share evaluate's check table.
 //
 // A scorer cycle fetches once (fetchStage) and scores every configured
 // tier once into a shared Market Snapshot, all carried in one Generation
@@ -18,6 +18,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/zachjustice/quality-flipping-algorithm/internal/bloodscore"
 	"github.com/zachjustice/quality-flipping-algorithm/internal/clock"
 	"github.com/zachjustice/quality-flipping-algorithm/internal/config"
 	"github.com/zachjustice/quality-flipping-algorithm/internal/evaluate"
@@ -163,15 +164,14 @@ func fetchStage(ctx context.Context, cfg *config.Config, timer *stageTimer) (*sn
 }
 
 // marketScorer is flip scorer's shared market pass (Cycle): one fetchStage,
-// then one model pass per measured item per tier into that tier's Market
-// Snapshot. flip web uses only its one-item path (EvaluateItem, tlweb.Market).
-// It holds only the operator configuration, of which snapshot.Score reads
-// nothing Account-dependent.
+// then all tiers scored from the same inputs. flip web uses only its
+// one-item path (EvaluateItem, tlweb.Market).
 type marketScorer struct {
 	cfg *config.Config
-	// fetch and score are the cycle's market fetch and model pass. Nil
-	// selects production's fetchStage and evaluate.EvaluateGlobal; a test
-	// substitutes counting fakes.
+	// Only flip scorer can use the batch worker. Single-item requests
+	// and the Go control use score (evaluate.EvaluateGlobal by default).
+	blood *bloodscore.Worker
+	// A nil fetch selects fetchStage.
 	fetch func(ctx context.Context) (*snapshot.Inputs, error)
 	score snapshot.Scorer
 	// fetchItem is EvaluateItem's one-item fetch; nil selects production's
@@ -205,7 +205,7 @@ func (m *marketScorer) scoreTiers(ctx context.Context, tiers []int) (snaps []*sn
 			m.logf("market pass %s in %s: %s", outcome, timer.total(), timer)
 		}()
 	}
-	fetch, score := m.fetch, m.score
+	fetch := m.fetch
 	if fetch == nil {
 		fetch = func(ctx context.Context) (*snapshot.Inputs, error) { return fetchStage(ctx, m.cfg, timer) }
 	} else {
@@ -215,15 +215,24 @@ func (m *marketScorer) scoreTiers(ctx context.Context, tiers []int) (snaps []*sn
 			return injected(ctx)
 		}
 	}
-	if score == nil {
-		score = evaluate.EvaluateGlobal
-	}
 	in, err := fetch(ctx)
 	if err != nil {
 		return nil, nil, err
 	}
 	if fetched, complete := completeTimeseries(in); !complete {
 		return nil, nil, fmt.Errorf("incomplete market timeseries: fetched %d of %d admitted items", fetched, len(in.Measurements))
+	}
+	if m.blood != nil {
+		snaps, err = m.blood.Score(ctx, *in, m.cfg, tiers)
+		timer.mark("score Blood")
+		if err != nil {
+			return nil, nil, fmt.Errorf("Blood market scoring: %w", err)
+		}
+		return snaps, in.Listed, nil
+	}
+	score := m.score
+	if score == nil {
+		score = evaluate.EvaluateGlobal
 	}
 	snaps = make([]*snapshot.Snapshot, 0, len(tiers))
 	for _, tier := range tiers {

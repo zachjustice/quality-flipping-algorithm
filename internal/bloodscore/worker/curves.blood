@@ -1,0 +1,285 @@
+namespace scoring
+
+// A hit stores the prefix boundary *after* the start bucket. Future touches
+// count in (k, k + window], on both legs. Times are positive, so zero is nil.
+@derive(Copy)
+priv struct Hit {
+    base: u64, weight: f64, captured: f64, first: u64,
+}
+
+pub struct Curve {
+    p: f64 = 0.0, n_eff: f64 = 0.0, lcb: f64 = 0.0,
+    wait_h: f64 = 0.0, capacity: f64 = 0.0,
+    ladder: Vec<f64> = [],
+    conditioning: u64 = 0,
+    priv hits: Vec<Hit> = [],
+    priv prefix: Vec<f64> = [],
+    priv hit_weight: f64 = 0.0,
+    priv window: u64 = 0,
+    priv bucket: f64 = 0.0,
+    priv share: f64 = 0.0,
+    priv min_first: f64 = 0.0,
+    priv max_capture: f64 = 0.0,
+}
+
+pub struct Curves { buy: Curve, sell: Curve }
+
+@derive(Copy)
+pub struct At { fill_h: f64 = 0.0, complete: f64 = 0.0 }
+
+pub fn filled(c: Curve, qty: f64) -> f64 {
+    if qty <= 0.0 || c.ladder.is_empty() { return 0.0 }
+    let sum = 0.0
+    for captured in c.ladder {
+        sum += std.f64.min(captured, qty)
+    }
+    sum / c.ladder.len().to_f64()
+}
+
+priv fn window_buckets(hours: f64, bucket: f64) -> u64 {
+    let raw = hours * 3600.0 / bucket
+    if raw <= 1.0 { return 1 }
+    let base = std.f64.floor(raw)
+    let n = base.to_u64()
+    let frac = raw - base
+    if frac > 0.5 || (frac == 0.5 && n % 2 == 1) { return n + 1 }
+    n
+}
+
+priv fn wilson_lower(p: f64, n: f64) -> f64 {
+    if n <= 0.0 { return 0.0 }
+    let denom = 1.0 + 1.0 / n
+    let center = p + 1.0 / (2.0 * n)
+    let margin = std.f64.sqrt(p * (1.0 - p) / n + 1.0 / (4.0 * n * n))
+    std.f64.max(0.0, (center - margin) / denom)
+}
+
+@derive(Copy)
+priv struct Observation { value: f64, weight: f64 }
+
+// Match FillLadder's 33 midpoint quantiles. The denominator uses the
+// chronological order. Accumulate the numerator in stable quantity order.
+priv fn fill_ladder(hits: Vec<Hit>, total: f64) -> Vec<f64> {
+    if hits.is_empty() { return [] }
+    let values = Vec.with_capacity<Observation>(hits.len())
+    for hit in hits {
+        values.push(.{ value: hit.captured, weight: hit.weight })
+    }
+    values.sort_by { a, b => a.value.cmp(b.value) }
+    let ladder = Vec.with_capacity<f64>(33)
+    let pos: u64 = 0
+    let running = values[0].weight
+    let last = values.len() - 1
+    for j in 0..33 {
+        let p = (j.to_f64() + 0.5) / 33.0
+        if total <= 0.0 {
+            pos = (p * values.len().to_f64()).to_u64()
+        } else {
+            while pos < last && running / total < p {
+                pos += 1
+                running += values[pos].weight
+            }
+        }
+        ladder.push(values[pos].value)
+    }
+    ladder
+}
+
+@derive(Copy)
+priv enum Leg { Buy, Sell }
+
+priv fn make_curve(s: Series, leg: Leg, buy: f64, sell: f64, hours: f64, ctx: ScoringContext) -> Curve {
+    let n = s.bid.len()
+    if n == 0 { return Curve {} }
+    let w = window_buckets(hours, s.bucket)
+    if n <= w { return Curve {} }
+    let buying = leg is .Buy
+    let share = if buying { 0.15 } else { 0.22 }
+    let bucket_h = s.bucket / 3600.0
+    let prefix = Vec.with_capacity<f64>(n + 1)
+    let touches = Vec.with_capacity<u64>(n)
+    let first = n
+    let last: u64 = 0
+    let volume = 0.0
+    prefix.push(0.0)
+    for i in 0..n {
+        let price = if buying { s.bid[i] } else { s.ask[i] }
+        let vol = if buying { s.bid_vol[i] } else { s.ask_vol[i] }
+        if vol >= 1.0 && !std.f64.is_nan(price) {
+            if first == n { first = i }
+            last = i
+            if (buying && price <= buy) || (!buying && price >= sell) {
+                touches.push(i)
+                volume += vol
+            }
+        }
+        prefix.push(volume)
+    }
+
+    // Buys admit every start in the observed span, including internal
+    // gaps. Sells condition on traded bids even before the first ask.
+    let lo = if buying { first } else { 0 }
+    if last < w || last - w < lo { return Curve {} }
+    let stop = last - w + 1
+    let hits = Vec.with_capacity<Hit>(stop - lo)
+    let first_start: u64 = 0
+    let last_start: u64 = 0
+    let count: u64 = 0
+    let next: u64 = 0
+    let total = 0.0
+    let square_sum = 0.0
+    let hit_weight = 0.0
+    let min_first = std.f64.INFINITY
+    let max_capture = 0.0
+    for k in lo..stop {
+        if !buying && !(s.bid_vol[k] >= 1.0 && s.bid[k] <= buy) { continue }
+        if count == 0 { first_start = k }
+        last_start = k
+        count += 1
+        let weight = decay_weight(s.start + k.to_f64() * s.bucket, ctx.now, hours, ctx.arch)
+        total += weight
+        square_sum = mul_add(ctx.arch, weight, weight, square_sum)
+
+        while next < touches.len() && touches[next] <= k { next += 1 }
+        if next == touches.len() || touches[next] > k + w { continue }
+        hit_weight += weight
+        let base = k + 1
+        let captured = std.f64.floor(share * (prefix[base + w] - prefix[base]))
+        let first_volume = prefix[touches[next] + 1] - prefix[base]
+        if first_volume < min_first { min_first = first_volume }
+        if captured > max_capture { max_capture = captured }
+        hits.push(.{ base, weight, captured, first: touches[next] - k })
+    }
+
+    let p = if total > 0.0 { hit_weight / total } else { 0.0 }
+    let kish = if square_sum > 0.0 { total * total / square_sum } else { 0.0 }
+    let span_h = (last_start - first_start).to_f64() * s.bucket / 3600.0
+    // The buy overlap cap uses the rounded grid width. RoundTrip uses
+    // the requested sell window even on the hourly fallback grid.
+    let deadline = if buying { w.to_f64() * bucket_h } else { hours }
+    let n_eff = if deadline > 0.0 { std.f64.min(kish, span_h / deadline) } else { kish }
+    let ladder = fill_ladder(hits, hit_weight)
+    let capacity = 0.0
+    for value in ladder { capacity += value }
+    if !ladder.is_empty() { capacity /= ladder.len().to_f64() }
+    let result = Curve {
+        p, n_eff, lcb: wilson_lower(p, n_eff), capacity,
+        ladder, conditioning: count, hits, prefix, hit_weight, window: w, bucket: s.bucket, share,
+        min_first: min_first * share, max_capture,
+    }
+    if !result.hits.is_empty() {
+        let target = if buying { Wait.BuyTouch } else { Wait.SellTouch }
+        result.wait_h = wait_stats(result, target).fill_h
+    }
+    result
+}
+
+pub fn curves(five: Series, hour_clean: Series, buy: i64, sell: i64,
+    horizon: f64, sell_window: f64, ctx: ScoringContext) -> Curves {
+    let bid = buy.to_f64()
+    let ask = sell.to_f64()
+    let entry = make_curve(five, .Buy, bid, ask, horizon, ctx)
+    let exit = if sell_window > 12.0 {
+        make_curve(hour_clean, .Sell, bid, ask, sell_window, ctx)
+    } else {
+        let short = make_curve(five, .Sell, bid, ask, sell_window, ctx)
+        if short.conditioning < 8 && !hour_clean.bid.is_empty() {
+            make_curve(hour_clean, .Sell, bid, ask, sell_window, ctx)
+        } else {
+            short
+        }
+    }
+    Curves { buy: entry, sell: exit }
+}
+
+@derive(Copy)
+priv struct WaitBin { first: u64, last: u64 }
+
+pub fn at_size(c: Curve, qty: i64) -> At {
+    if qty <= 0 || c.hit_weight <= 0.0 { return At {} }
+    let need = qty.to_f64()
+    let bucket_h = c.bucket / 3600.0
+    // If every first touch fills the order, reuse the touch median.
+    // If no start completes, every wait reaches the deadline.
+    if need <= c.min_first {
+        let steps = std.f64.round(c.wait_h / bucket_h)
+        return At { fill_h: steps * bucket_h, complete: 1.0 }
+    }
+    if need > c.max_capture {
+        return At { fill_h: c.window.to_f64() * bucket_h, complete: 0.0 }
+    }
+    wait_stats(c, .Fill(need))
+}
+
+@derive(Copy)
+priv enum Wait { BuyTouch, SellTouch, Fill(f64) }
+
+// Later starts can only move the completion bucket forward. Keep one
+// cursor across hits, then walk waits in stable ascending order so ties
+// at the weighted median keep Go's floating-point addition order.
+priv fn wait_stats(c: Curve, target: Wait) -> At {
+    let bucket_h = c.bucket / 3600.0
+    let n = c.hits.len()
+    let bins = Vec.filled<WaitBin>(c.window, .{ first: n, last: n })
+    let next = Vec.filled<u64>(n, n)
+    let complete = 0.0
+    let end: u64 = 0
+    for i in 0..n {
+        let hit = c.hits[i]
+        let steps = hit.first
+        if target is .Fill(need) {
+            if hit.captured < need {
+                steps = c.window
+            } else {
+                complete += hit.weight
+                let base = c.prefix[hit.base]
+                if end < hit.base + hit.first { end = hit.base + hit.first }
+                while end < hit.base + c.window && c.share * (c.prefix[end] - base) < need {
+                    end += 1
+                }
+                steps = end - hit.base
+            }
+        }
+        let slot = steps - 1
+        let tail = bins[slot].last
+        if tail == n {
+            bins[slot].first = i
+        } else {
+            next[tail] = i
+        }
+        bins[slot].last = i
+    }
+
+    let running = 0.0
+    let rank: u64 = 0
+    let lower = 0.0
+    for j in 0..c.window {
+        // RoundTrip measures elapsed seconds. Other waits use bucket hours.
+        let steps = (j + 1).to_f64()
+        let hours = if target is .SellTouch { steps * c.bucket / 3600.0 } else { steps * bucket_h }
+        let i = bins[j].first
+        while i < n {
+            if c.hit_weight <= 0.0 {
+                // Weight underflow makes the touch estimate use an ordinary median.
+                if rank == (n - 1) / 2 { lower = hours }
+                if rank == n / 2 { return At { fill_h: (lower + hours) / 2.0 } }
+                rank += 1
+            } else {
+                running += c.hits[i].weight
+                if running / c.hit_weight >= 0.5 {
+                    return At { fill_h: hours, complete: complete / c.hit_weight }
+                }
+            }
+            i = next[i]
+        }
+    }
+    At { fill_h: c.window.to_f64() * bucket_h, complete: complete / c.hit_weight }
+}
+
+/// Go's default Quote retains the chosen timings and fill ladders.
+/// Release the per-start storage once order sizing ends.
+pub fn Curve.release_starts(mut c: Curve) {
+    c.hits = []
+    c.prefix = []
+    c.hit_weight = 0.0
+}

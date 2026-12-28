@@ -88,12 +88,24 @@ func TestLocalMemoryReadsBothProcesses(t *testing.T) {
 	d := deployment{
 		ServerPID: 101,
 		ScorerPID: 102,
+		childPIDs: func(pid int) ([]int, error) {
+			if pid != 102 {
+				t.Fatalf("listing children of %d, want only the scorer", pid)
+			}
+			return nil, nil
+		},
 		readProcess: func(pid int) (processMemory, error) {
 			switch pid {
 			case 101:
 				return web, nil
 			case 102:
 				return scorer, nil
+			case 103:
+				return processMemory{}, os.ErrNotExist // reaped after pgrep
+			case 104:
+				return processMemory{KiB: 30, SwapKiB: 8}, nil
+			case 105:
+				return processMemory{}, os.ErrPermission
 			default:
 				t.Fatalf("unexpected process ID %d", pid)
 				return processMemory{}, nil
@@ -106,6 +118,16 @@ func TestLocalMemoryReadsBothProcesses(t *testing.T) {
 	}
 	if got.Web != web || got.Scorer != scorer || got.KiB != 200 || got.SwapKiB != 15 {
 		t.Errorf("memory = %+v, want web %v and scorer %v with 200 KiB resident and 15 KiB swapped", got, web, scorer)
+	}
+
+	d.childPIDs = func(int) ([]int, error) { return []int{103, 104}, nil }
+	got, err = d.memory()
+	if err != nil || got.Scorer != (processMemory{KiB: 110, SwapKiB: 13}) || got.KiB != 230 || got.SwapKiB != 23 {
+		t.Errorf("scoring = %+v, %v, want the live worker counted despite its predecessor exiting", got, err)
+	}
+	d.childPIDs = func(int) ([]int, error) { return []int{105}, nil }
+	if _, err := d.memory(); !errors.Is(err, os.ErrPermission) {
+		t.Errorf("unreadable worker = %v, want permission error", err)
 	}
 }
 

@@ -1,0 +1,273 @@
+namespace scoring
+
+@derive(Copy)
+pub struct Plan { buy: i64, sell: i64, q: f64 }
+
+@derive(Copy)
+pub struct Stats {
+    cov_bid: f64, cov_ask: f64, max_frac: f64,
+    has_data: bool, ou_five: bool, half_life: f64, drift_per_hour: f64,
+}
+
+// Go supplies the exemption from internal/taxes. The cap and rounding apply per unit.
+pub fn tax(sell: i64, exempt: bool) -> i64 {
+    if exempt || sell < 50 { return 0 }
+    if sell >= 250_000_000 { return 5_000_000 }
+    sell / 50
+}
+
+// A centered 12-bucket Hampel filter includes both endpoints, at most 13 prices.
+// Keep these tiny windows on the stack.
+priv fn insert_price(mut a: [f64; 13], n: u64, x: f64) {
+    let j = n
+    while j > 0 && a[j - 1] > x {
+        a[j] = a[j - 1]
+        j -= 1
+    }
+    a[j] = x
+}
+
+priv fn sorted_median(a: [f64], n: u64) -> f64 {
+    if n % 2 == 1 { return a[n / 2] }
+    (a[n / 2 - 1] + a[n / 2]) / 2.0
+}
+
+// Distances increase outward from the median on each side. Merge just
+// through the middle deviation, including its left neighbor for even sizes.
+priv fn median_deviation(window: [f64], n: u64, med: f64) -> f64 {
+    let left = n / 2
+    let right = left
+    let prev: f64 = 0.0
+    let dev: f64 = 0.0
+    for _ in 0..=(n / 2) {
+        prev = dev
+        if right == n || (left > 0 && med - window[left - 1] < window[right] - med) {
+            left -= 1
+            dev = med - window[left]
+        } else {
+            dev = window[right] - med
+            right += 1
+        }
+    }
+    if n % 2 == 1 { dev } else { (prev + dev) / 2.0 }
+}
+
+// Count priced buckets independently on each side. Zero volume still participates
+// in cleaning, and rejected prices must not affect later windows.
+priv fn hampel(price: Vec<f64>, volume: Vec<f64>) -> (Vec<f64>, Vec<f64>) {
+    let observed = Vec.with_capacity<u64>(price.len())
+    for i in 0..price.len() {
+        if !price[i].is_nan() { observed.push(i) }
+    }
+    let kept = price.slice(0, price.len())
+    let vols = volume.slice(0, volume.len())
+    let window: [f64; 13] = [0.0; 13]
+    let lo: u64 = 0
+    let hi: u64 = 0
+    for j in 0..observed.len() {
+        // Keep the overlapping part of the previous window in sorted order.
+        if j > 6 {
+            let leaving = price[observed[lo]]
+            let pos: u64 = 0
+            while window[pos] != leaving { pos += 1 }
+            lo += 1
+            while pos < hi - lo {
+                window[pos] = window[pos + 1]
+                pos += 1
+            }
+        }
+        while hi < observed.len() && hi <= j + 6 {
+            insert_price(mut window, hi - lo, price[observed[hi]])
+            hi += 1
+        }
+        let n = hi - lo
+        let med = sorted_median(window, n)
+        let i = observed[j]
+        if price[i] == med { continue }
+        let mad = median_deviation(window, n, med)
+        if (price[i] - med).abs() > 3.0 * 1.4826 * mad {
+            kept[i] = std.f64.NAN
+            vols[i] = 0.0
+        }
+    }
+    (move kept, move vols)
+}
+
+pub fn clean(s: Series) -> Series {
+    let (bid, bid_vol) = hampel(s.bid, s.bid_vol)
+    let (ask, ask_vol) = hampel(s.ask, s.ask_vol)
+    Series {
+        start: s.start, bucket: s.bucket,
+        bid: move bid, ask: move ask, bid_vol: move bid_vol, ask_vol: move ask_vol,
+    }
+}
+
+
+@derive(Copy)
+priv struct Weighted { value: f64, weight: f64 }
+
+// Stable price order and a chronological denominator reproduce Go's rounding
+// when a cumulative probability lands on the quantile boundary.
+priv fn distribution(mut samples: Vec<Weighted>) {
+    let total: f64 = 0.0
+    for s in samples { total += s.weight }
+    samples.sort_by { (a: Weighted, b: Weighted) -> Ordering =>
+        if a.value < b.value { .Less } else if a.value > b.value { .Greater } else { .Equal }
+    }
+    let running: f64 = 0.0
+    for s in mut samples {
+        running += s.weight
+        s.weight = running / total
+    }
+}
+
+priv fn quantile(samples: Vec<Weighted>, q: f64) -> f64 {
+    if samples.is_empty() { return std.f64.NAN }
+    for s in samples {
+        if s.weight >= q { return s.value }
+    }
+    samples[samples.len() - 1].value
+}
+
+pub fn vw_quantile(price: Vec<f64>, weight: Vec<f64>, q: f64) -> f64 {
+    let samples = Vec.with_capacity<Weighted>(price.len())
+    for i in 0..price.len() {
+        samples.push(Weighted { value: price[i], weight: weight[i] })
+    }
+    distribution(mut samples)
+    quantile(samples, q)
+}
+
+priv fn levels(price: Vec<f64>, volume: Vec<f64>, start: f64, bucket: f64, ctx: ScoringContext) -> Vec<Weighted> {
+    let samples = Vec.with_capacity<Weighted>(price.len())
+    for i in 0..price.len() {
+        if !price[i].is_nan() && volume[i] >= 1.0 {
+            let w = decay_weight(start + i.to_f64() * bucket, ctx.now, 1.0, ctx.arch)
+            samples.push(Weighted { value: price[i], weight: volume[i] * w })
+        }
+    }
+    distribution(mut samples)
+    samples
+}
+
+pub fn plans(s: Series, ctx: ScoringContext) -> Vec<Plan> {
+    let bid = levels(s.bid, s.bid_vol, s.start, s.bucket, ctx)
+    let ask = levels(s.ask, s.ask_vol, s.start, s.bucket, ctx)
+    if bid.is_empty() || ask.is_empty() { return [] }
+    // Preserve duplicate levels and grid order for ties.
+    let out = Vec.with_capacity<Plan>(5)
+    let grid: [f64; 5] = [0.1, 0.2, 0.3, 0.4, 0.5]
+    for q in grid {
+        out.push(Plan { buy: quantile(bid, q).to_i64(), sell: quantile(ask, 1.0 - q).to_i64(), q })
+    }
+    out
+}
+
+priv fn mids(s: Series) -> Vec<f64> {
+    let values = Vec.with_capacity<f64>(s.bid.len())
+    for i in 0..s.bid.len() {
+        let mid = (s.bid[i] + s.ask[i]) / 2.0
+        if !mid.is_nan() { values.push(mid) }
+    }
+    values
+}
+
+priv fn ou_fit(mid: Vec<f64>, hours: f64, arch: Arithmetic) -> f64 {
+    if mid.len() < 12 { return std.f64.NAN }
+    // Go on arm64 fuses both sums and both subtractions. Rounding the
+    // products first can reverse the fit on high, nearly constant prices.
+    let sx: f64 = 0.0
+    let sxx: f64 = 0.0
+    let sy: f64 = 0.0
+    let sxy: f64 = 0.0
+    for i in 1..mid.len() {
+        let x = mid[i - 1]
+        let y = mid[i] - x
+        sx += x
+        sxx = mul_add(arch, x, x, sxx)
+        sy += y
+        sxy = mul_add(arch, x, y, sxy)
+    }
+    let n = (mid.len() - 1).to_f64()
+    let denom = mul_add(arch, -sx, sx, n * sxx)
+    if denom == 0.0 { return std.f64.NAN }
+    let beta = mul_add(arch, -sx, sy, n * sxy) / denom
+    // Even a negative beta can round 1 + beta to one, making the log zero.
+    let retention = 1.0 + beta
+    if !(retention > 0.0 && retention < 1.0) { return std.f64.NAN }
+    -std.f64.ln(2.0) / retention_log(retention, arch) * hours
+}
+
+priv fn ou_half_life(five: Series, hour: Series, arch: Arithmetic) -> (bool, f64) {
+    let mid = mids(five)
+    // Only sparse input allows a fallback. A failed 5m fit is conclusive.
+    if mid.len() >= 24 { return (true, ou_fit(mid, 5.0 / 60.0, arch)) }
+    (false, ou_fit(mids(hour), 1.0, arch))
+}
+
+// Theil–Sen uses the last 12 hours of raw two-sided observations.
+priv fn drift_per_hour(hour: Series, now: f64) -> f64 fails { std.Overflow } {
+    let mid = Vec.with_capacity<f64>(13)
+    let ts = Vec.with_capacity<f64>(13)
+    for i in 0..hour.bid.len() {
+        let t = hour.start + i.to_f64() * hour.bucket
+        if t >= now - 12.0 * 3600.0 && !hour.bid[i].is_nan() && !hour.ask[i].is_nan() {
+            mid.push((hour.bid[i] + hour.ask[i]) / 2.0)
+            ts.push(t / 3600.0)
+        }
+    }
+    if mid.len() < 8 { return std.f64.NAN }
+    // Normally there are at most 13 hourly mids. A malformed history
+    // extending into the future must not trigger an unbounded pair table.
+    if mid.len() > 4096 { fail std.Overflow {} }
+    let slopes = Vec.with_capacity<f64>(mid.len() * (mid.len() - 1) / 2)
+    for i in 0..mid.len() {
+        for j in (i + 1)..mid.len() {
+            let dx = ts[i] - ts[j]
+            if dx != 0.0 { slopes.push((mid[i] - mid[j]) / dx) }
+        }
+    }
+    if slopes.is_empty() { return std.f64.NAN }
+    slopes.sort_by { (a: f64, b: f64) -> Ordering =>
+        if a < b { .Less } else if a > b { .Greater } else { .Equal }
+    }
+    sorted_median(slopes, slopes.len())
+}
+
+pub fn stats(five: Series, hour_raw: Series, hour_clean: Series, ctx: ScoringContext) -> Stats fails { std.Overflow } {
+    // A price without volume counts toward has_data but never toward coverage.
+    let has_bid = false
+    let has_ask = false
+    let n_bid: f64 = 0.0
+    let n_ask: f64 = 0.0
+    let total: f64 = 0.0
+    let peak: f64 = 0.0
+    for i in 0..five.bid.len() {
+        if !five.bid[i].is_nan() { has_bid = true }
+        if !five.bid[i].is_nan() && five.bid_vol[i] >= 1.0 {
+            n_bid += 1.0
+            total += five.bid_vol[i]
+        }
+    }
+    for i in 0..five.ask.len() {
+        let combined: f64 = 0.0
+        if !five.bid[i].is_nan() && five.bid_vol[i] >= 1.0 {
+            combined = five.bid_vol[i]
+        }
+        if !five.ask[i].is_nan() { has_ask = true }
+        if !five.ask[i].is_nan() && five.ask_vol[i] >= 1.0 {
+            n_ask += 1.0
+            total += five.ask_vol[i]
+            combined += five.ask_vol[i]
+        }
+        if combined > peak { peak = combined }
+    }
+    let (ou_five, half_life) = ou_half_life(five, hour_clean, ctx.arch)
+    // The denominator is always the full 24-hour lookback.
+    Stats {
+        cov_bid: n_bid / 288.0, cov_ask: n_ask / 288.0,
+        max_frac: if total > 0.0 { peak / total } else { 0.0 },
+        has_data: has_bid && has_ask, ou_five, half_life,
+        drift_per_hour: drift_per_hour(hour_raw, ctx.now)?,
+    }
+}

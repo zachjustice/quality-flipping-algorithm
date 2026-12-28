@@ -1,0 +1,114 @@
+namespace scoring
+
+test "clean centers each side on observed prices and preserves the raw series" {
+    let raw = Series {
+        start: 0.0, bucket: 300.0,
+        bid: [2.0, 2.0, std.f64.NAN, 2.0, 2.0, 2.0, 3.0, 2.0],
+        ask: [5.0, 6.0, 7.0, 5.0, 6.0, 7.0, 6.0, 5.0],
+        bid_vol: [0.0, 0.0, 0.0, 0.0, 0.0, 9.0, 7.0, 1.0],
+        ask_vol: Vec.filled<f64>(8, 5.0),
+    }
+    let s = clean(raw)
+    assert s.bid[6].is_nan() && s.bid_vol[6] == 0.0
+    assert s.ask[6] == 6.0 && s.ask_vol[6] == 5.0
+    assert raw.bid[6] == 3.0 && raw.bid_vol[6] == 7.0
+    let z = stats(s, raw, s, .{ now: 2100.0, arch: .Aarch64 })?
+    assert z.cov_bid == 2.0 / 288.0 && z.cov_ask == 8.0 / 288.0
+    assert z.max_frac == 14.0 / 50.0
+}
+
+test "prices truncate after a stable decayed quantile, keeping ties" {
+    let s = Series {
+        start: 0.0, bucket: 3600.0,
+        bid: [7.9, 4.2, 9.9, 6.8], ask: [17.9, 14.2, 19.9, 16.8],
+        bid_vol: [8.0, 4.0, 2.0, 1.0], ask_vol: [8.0, 4.0, 2.0, 1.0],
+    }
+    let p = plans(s, .{ now: 10800.0, arch: .Aarch64 })
+    assert p.len() == 5
+    assert p[0].buy == 4 && p[1].buy == 4 && p[0].sell == 19
+    assert p[2].buy == 6 && p[2].sell == 17
+    assert p[4].sell == 16
+    s.bid_vol = Vec.filled<f64>(4, 0.0)
+    assert plans(s, .{ now: 10800.0, arch: .Aarch64 }).is_empty()
+}
+
+priv fn blocks(n: u64, bucket: f64) -> Series {
+    let price = Vec.with_capacity<f64>(n)
+    for i in 0..n {
+        price.push(1.0 + ((i / 4) % 2).to_f64())
+    }
+    Series {
+        start: 0.0, bucket,
+        bid: price.slice(0, n), ask: move price,
+        bid_vol: Vec.filled<f64>(n, 1.0), ask_vol: Vec.filled<f64>(n, 1.0),
+    }
+}
+
+test "sparse five minute mids allow an hourly fit but a failed fit does not" {
+    // In each complete cycle, two four-bucket runs give a lag coefficient of 1/2.
+    let hour = blocks(17, 3600.0)
+    let five = blocks(25, 300.0)
+    assert stats(five, hour, hour, .{ now: 0.0, arch: .Aarch64 })?.half_life == 1.0 / 12.0
+    five.bid = Vec.filled<f64>(25, 1.0)
+    five.ask = Vec.filled<f64>(25, 2.0)
+    five.bid[0] = std.f64.NAN
+    let failed = stats(five, hour, hour, .{ now: 0.0, arch: .Aarch64 })?
+    assert failed.ou_five && failed.half_life.is_nan()
+    five.ask[1] = std.f64.NAN
+    let sparse = stats(five, hour, hour, .{ now: 0.0, arch: .Aarch64 })?
+    assert !sparse.ou_five && sparse.half_life == 1.0
+}
+
+test "drift includes the oldest eligible raw hour and skips sparse windows" {
+    let hour = blocks(9, 3600.0)
+    hour.bid = [2.0, 4.0, 6.0, 8.0, 10.0, 12.0, 14.0, 16.0, 18.0]
+    hour.ask = Vec.filled<f64>(9, 20.0)
+    let other = blocks(0, 300.0)
+    let z = stats(other, hour, other, .{ now: 13.0 * 3600.0, arch: .Aarch64 })?
+    assert z.drift_per_hour == 1.0 && z.max_frac == 0.0
+    assert stats(other, hour, other, .{ now: 13.0 * 3600.0 + 1.0, arch: .Aarch64 })?.drift_per_hour.is_nan()
+}
+
+test "per-unit GE tax floor cap and exemptions" {
+    assert tax(49, false) == 0 && tax(50, false) == 1
+    assert tax(199, false) == 3 && tax(199, true) == 0
+    assert tax(260_000_000, false) == 5_000_000
+}
+
+test "Hampel advances past duplicate prices and averages the central deviations" {
+    let x: Vec<f64> = [1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 4.0, 4.0, 4.0, 4.0, 4.0, 4.0, 4.0]
+    let (prices, _) = hampel(x, Vec.filled<f64>(14, 1.0))
+    assert prices[6] == 1.0 && prices[7] == 4.0
+    // Median 3.5, MAD 2.0. Taking the lower middle deviation would reject 12.
+    let (even, _) = hampel([0.0, 1.0, 2.0, 3.0, 4.0, 5.0, 12.0, 6.0], Vec.filled<f64>(8, 1.0))
+    assert even[6] == 12.0
+}
+
+test "a small fluctuation around a high price retains its reversion rate" {
+    // Nine lags at each level, with one rise and one fall, imply AR(1) = 7/9.
+    let mid = Vec.filled<f64>(19, 100_000_000.0)
+    for i in 9..18 { mid[i] += 16.0 }
+    let expected = std.f64.ln(0.5) / std.f64.ln(7.0 / 9.0)
+    assert (ou_fit(mid, 1.0, .Aarch64) - expected).abs() < 1e-12
+}
+
+test "future dated hourly data cannot exhaust memory with pairwise slopes" {
+    let hour = blocks(4097, 3600.0)
+    let result = try drift_per_hour(hour, 0.0)
+    assert result.is_err()
+}
+
+test "a fit is missing when retention rounds to one but valid just below it" {
+    // Opposite half-gp deviations from steady growth yield beta ~ -2.51e-17.
+    let mid = Vec.with_capacity<f64>(289)
+    for i in 0..289 { mid.push(600_000.0 + 100_000.0 * i.to_f64()) }
+    mid[100] += 0.5
+    mid[150] -= 0.5
+    assert ou_fit(mid, 1.0, .Aarch64).is_nan()
+
+    // Double the deviations for retention 1 - 2^-53, or about 2^53 ln(2) hours.
+    mid[100] += 0.5
+    mid[150] -= 0.5
+    let half_life = ou_fit(mid, 1.0, .Aarch64)
+    assert half_life > 6.24e15 && half_life < 6.25e15
+}

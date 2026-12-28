@@ -14,6 +14,7 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"github.com/zachjustice/quality-flipping-algorithm/internal/bloodscore"
 	"github.com/zachjustice/quality-flipping-algorithm/internal/snapshot"
 	tlweb "github.com/zachjustice/quality-flipping-algorithm/internal/tradelog/web"
 	"github.com/zachjustice/quality-flipping-algorithm/internal/wiki"
@@ -55,6 +56,8 @@ func newScorerCmd() *cobra.Command {
 			"leaves the previous generation in place.\n\n" +
 			"Reads the same operator configuration as flip web (config.yaml if present: tiers, " +
 			"db_path and user_agent). It needs no FLIP_WEB_* setting and never opens journal.db. " +
+			"Set FLIP_BLOOD_SCORER to the absolute path of flip-score to price all tiers in Blood. " +
+			"Leave it unset to use Go. If the configured worker fails, the cycle fails. " +
 			"Each cycle logs one 'market pass' line naming how long each stage took.",
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
@@ -103,12 +106,20 @@ func runScorer(cmd *cobra.Command) error {
 	if err != nil {
 		return err
 	}
+	market := &marketScorer{cfg: cfg, logf: prefixedLogf("flip scorer: ")}
+	if path := os.Getenv("FLIP_BLOOD_SCORER"); path != "" {
+		market.blood, err = bloodscore.New(path)
+		if err != nil {
+			return fmt.Errorf("FLIP_BLOOD_SCORER: %w", err)
+		}
+		market.logf("using Blood market scorer %s", path)
+	}
 	interval := marketTickSeam()
 	if interval == 0 {
 		interval = tlweb.MarketSnapshotIntervalSeconds * time.Second
 	}
 	s := &scorer{
-		market:   &marketScorer{cfg: cfg, logf: prefixedLogf("flip scorer: ")},
+		market:   market,
 		tiers:    cfg.TradeHorizonMinutes,
 		dir:      generationDir(),
 		interval: interval,
@@ -182,7 +193,7 @@ func (s *scorer) publishCycle(ctx context.Context, number uint64) (stopped bool)
 		// nothing about the market: the last generation stays current.
 		return true
 	}
-	if errors.Is(g.Err, wiki.ErrResponseTooLarge) {
+	if errors.Is(g.Err, wiki.ErrResponseTooLarge) || errors.Is(g.Err, bloodscore.ErrRequestTooLarge) {
 		s.logf("flip scorer: refused generation %d: %v", number, g.Err)
 		return false
 	}

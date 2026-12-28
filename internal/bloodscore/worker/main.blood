@@ -1,0 +1,72 @@
+namespace scoring
+
+// Decimal binary64 bits preserve every rounding decision on the way back
+// to Go. Zero denotes a missing wait since a touch must follow its start.
+priv fn floats(mut out: str, values: [f64]) {
+    for x in values {
+        if x.is_nan() { out.push(" -") } else { out.push(" ${x.to_bits()}") }
+    }
+}
+
+priv fn report(mut out: str, id: i64, tier: Tier, s: Stats, best: Option<Quote>) {
+    let has_data: u64 = if s.has_data { 1 } else { 0 }
+    let ou_five: u64 = if s.ou_five { 1 } else { 0 }
+    out.push("$id ${tier.minutes} $has_data $ou_five")
+    floats(mut out, [s.cov_bid, s.cov_ask, s.max_frac, s.half_life, s.drift_per_hour * tier.horizon])
+    if best is .Some(q) {
+        let buy = q.legs.buy
+        let sell = q.legs.sell
+        out.push(" 1 ${q.plan.buy} ${q.plan.sell} ${q.qty} ${q.considered} ${sell.conditioning}")
+        floats(mut out, [q.plan.q, q.net, buy.p, buy.n_eff, buy.wait_h, sell.p, sell.n_eff,
+            sell.wait_h, q.flow, q.fill.fill_h, q.fill.complete, q.sale.fill_h, q.sale.complete])
+        out.push(" ${buy.ladder.len()}")
+        floats(mut out, buy.ladder)
+        out.push(" ${sell.ladder.len()}")
+        floats(mut out, sell.ladder)
+    } else {
+        out.push(" 0")
+    }
+    out.push("\n")
+}
+
+priv fn score(arch: Arithmetic) needs { std.sys.Stdio } fails { std.Malformed, std.Overflow, std.sys.IoError } {
+    let input = Input {}
+    let request = batch(mut input, arch)?
+    let out = "QFA1\n"
+    let written: u64 = 0
+    for _ in 0..request.items {
+        let item = read_item(mut input)?
+        let m = prepare(item, request.ctx)?
+        for tier in request.tiers {
+            let best = best_quote(m, item.limit, tier, request.ctx)
+            report(mut out, item.id, tier, m.stats, best)
+            if written + out.len() > 128 * 1024 * 1024 { fail std.Overflow {} }
+            // Go drains stdout while writing stdin and discards partial
+            // results unless this process exits successfully.
+            if out.len() >= 64 * 1024 {
+                std.sys.Stdio.write_out(out)?
+                written += out.len()
+                out = ""
+            }
+        }
+    }
+    finish(mut input)?
+    std.sys.Stdio.write_out(out)?
+}
+
+priv fn arithmetic(args: [str]) -> Arithmetic fails { std.Malformed } {
+    if args.len() == 1 && args[0] == "--amd64-fma" { return .X86_64Fma }
+    if !args.is_empty() { fail std.Malformed { at: 0 } }
+    let host = std.os.host_arch_raw() ?? fail std.Malformed { at: 0 }
+    match host {
+        .Aarch64 => .Aarch64,
+        .X86_64 => .X86_64,
+    }
+}
+
+pub fn main() fails { std.sys.IoError, std.Malformed, std.Overflow } {
+    provide { std.sys.Host } {
+        let arch = arithmetic(std.os.args())?
+        score(arch)?
+    }
+}

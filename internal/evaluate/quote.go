@@ -434,15 +434,14 @@ func minQtyPasses(qty int) bool {
 	return qty >= 1
 }
 
+// FiveMinuteLookback retains raw buckets at both whole-second boundaries.
+// The hourly rollup uses the full history regardless of this window.
+func FiveMinuteLookback(s series.MarketSeries, now float64) series.MarketSeries {
+	return s.Slice(int64(now-LookbackHours*3600), int64(now))
+}
+
 func evaluate(item ItemMeta, s5m, s1h series.MarketSeries, latest *Latest, cfg *config.Config, now float64, o evalOpts) Evaluation {
-	// Lookback-slice the 5m series to the estimation window (matches the
-	// reference's clean_series windowing: buckets with ts >= now -
-	// lookback*3600).
-	cutoff := now - LookbackHours*3600
-	s5mWin := s5m
-	if s5m.Len() > 0 {
-		s5mWin = s5m.Slice(int64(cutoff), int64(now))
-	}
+	s5mWin := FiveMinuteLookback(s5m, now)
 	s5mClean := s5mWin.Clean()
 	s1hClean := s1h.Clean()
 
@@ -471,6 +470,42 @@ func evaluate(item ItemMeta, s5m, s1h series.MarketSeries, latest *Latest, cfg *
 		}
 	}
 
+	facts := MarketFacts{
+		CoverageBid: covBid, CoverageAsk: covAsk, MaxBucketVolFrac: maxFrac,
+		HalfLifeH: hl, OUSource: ouSrc, DriftPerHorizon: drift, Best: best,
+		HasData: countNonNaN(s5mClean.Bid()) > 0 && countNonNaN(s5mClean.Ask()) > 0,
+	}
+	var alts *AlternativeSet
+	// Only the feasible-alternatives experiment checks every plan before choosing.
+	if o.alternatives && facts.HasData && best != nil {
+		alts = feasibleAlternatives(item, priced, drift, o.profile)
+		if len(alts.Retained) > 0 {
+			chosen := alts.Retained[0].Quote
+			facts.Best = &chosen
+		}
+	}
+	ev := facts.check(item, latest, cfg.SellWindowHours, now, o.profile)
+	ev.Alternatives = alts
+	return ev
+}
+
+// MarketFacts is the profile-independent result of pricing one item at a tier.
+// Both the batch scorer and Evaluate use the same checks and audit details.
+// HasData counts cleaned prices even when zero volume prevents a Quote.
+type MarketFacts struct {
+	CoverageBid, CoverageAsk, MaxBucketVolFrac float64
+	HalfLifeH, DriftPerHorizon                 *float64
+	OUSource                                   string
+	HasData                                    bool
+	Best                                       *Quote
+}
+
+// EvaluateGlobal applies the shared market's check table to precomputed facts.
+func (f MarketFacts) EvaluateGlobal(item ItemMeta, latest *Latest, cfg *config.Config, now float64) Evaluation {
+	return f.check(item, latest, cfg.SellWindowHours, now, GlobalAdmissionProfile())
+}
+
+func (f MarketFacts) check(item ItemMeta, latest *Latest, sellWindowH, now float64, profile Profile) Evaluation {
 	var checks []Check
 	add := func(name string, passed bool, detail string) {
 		checks = append(checks, Check{name, passed, detail})
@@ -478,8 +513,8 @@ func evaluate(item ItemMeta, s5m, s1h series.MarketSeries, latest *Latest, cfg *
 
 	// -- data quality --
 	add("coverage",
-		covBid >= MinCoverage && covAsk >= MinCoverage,
-		fmt.Sprintf("bid=%.2f ask=%.2f (min %s)", covBid, covAsk, floatDetail(MinCoverage)))
+		f.CoverageBid >= MinCoverage && f.CoverageAsk >= MinCoverage,
+		fmt.Sprintf("bid=%.2f ask=%.2f (min %s)", f.CoverageBid, f.CoverageAsk, floatDetail(MinCoverage)))
 
 	if latest != nil {
 		var highTs, lowTs int64
@@ -494,40 +529,25 @@ func evaluate(item ItemMeta, s5m, s1h series.MarketSeries, latest *Latest, cfg *
 			fmt.Sprintf("oldest side %.0fm ago (max %.0fm)", staleS/60, MaxStalenessMin))
 	}
 
-	add("volume_concentration", volumeConcentrationPasses(maxFrac),
-		fmt.Sprintf("max bucket = %.0f%% of window volume", maxFrac*100))
+	add("volume_concentration", volumeConcentrationPasses(f.MaxBucketVolFrac),
+		fmt.Sprintf("max bucket = %.0f%% of window volume", f.MaxBucketVolFrac*100))
 
 	// -- mean reversion --
-	if hl == nil {
+	if f.HalfLifeH == nil {
 		add("mean_reversion", false,
-			fmt.Sprintf("beta >= 0 or too little data (trending / random walk; %s fit)", ouSrc))
+			fmt.Sprintf("beta >= 0 or too little data (trending / random walk; %s fit)", f.OUSource))
 	} else {
-		add("mean_reversion", true, fmt.Sprintf("half-life %.2fh (%s fit)", *hl, ouSrc))
-		add("half_life", halfLifePasses(*hl, cfg.SellWindowHours),
-			fmt.Sprintf("%.2fh vs sell window %sh", *hl, floatDetail(cfg.SellWindowHours)))
+		add("mean_reversion", true, fmt.Sprintf("half-life %.2fh (%s fit)", *f.HalfLifeH, f.OUSource))
+		add("half_life", halfLifePasses(*f.HalfLifeH, sellWindowH),
+			fmt.Sprintf("%.2fh vs sell window %sh", *f.HalfLifeH, floatDetail(sellWindowH)))
 	}
 
-	// -- has data / positive net --
-	hasBid := countNonNaN(s5mClean.Bid()) > 0
-	hasAsk := countNonNaN(s5mClean.Ask()) > 0
-
-	var alts *AlternativeSet
-	if !(hasBid && hasAsk) {
+	if !f.HasData {
 		add("has_data", false, "one side has no cleaned buckets")
-	} else if best == nil {
+	} else if f.Best == nil {
 		add("positive_net", false, "no q in grid yields net_unit > 0 after tax")
 	} else {
-		// The feasible-alternatives experiment judges every priced plan's Quote checks
-		// BEFORE choosing among them, and chooses only among those that pass;
-		// the control judges only the highest-Score plan, after choosing it.
-		if o.alternatives {
-			alts = feasibleAlternatives(item, priced, drift, o.profile)
-			if len(alts.Retained) > 0 {
-				chosen := alts.Retained[0].Quote
-				best = &chosen
-			}
-		}
-		checks = append(checks, quoteChecks(*best, item, drift, o.profile)...)
+		checks = append(checks, quoteChecks(*f.Best, item, f.DriftPerHorizon, profile)...)
 	}
 
 	var latestHigh, latestLow *int64
@@ -537,9 +557,9 @@ func evaluate(item ItemMeta, s5m, s1h series.MarketSeries, latest *Latest, cfg *
 	}
 
 	return Evaluation{
-		Item: item, HalfLifeH: hl, OUSource: ouSrc, DriftPerHorizon: drift,
-		CoverageBid: covBid, CoverageAsk: covAsk, Best: best, Checks: checks,
-		LatestHigh: latestHigh, LatestLow: latestLow, Alternatives: alts,
+		Item: item, HalfLifeH: f.HalfLifeH, OUSource: f.OUSource, DriftPerHorizon: f.DriftPerHorizon,
+		CoverageBid: f.CoverageBid, CoverageAsk: f.CoverageAsk, Best: f.Best, Checks: checks,
+		LatestHigh: latestHigh, LatestLow: latestLow,
 	}
 }
 

@@ -31,15 +31,16 @@ answers 503 two intervals (ten minutes) after it was scored.
 
 ## Memory
 
-The 1 GiB host (2 GiB swap) holds `flip web` and the scorer, each under its
-own soft `GOMEMLIMIT` set in its unit. The load test's memory gate is 512 MiB,
-resident plus swapped, summed over both.
+The 1 GiB host (2 GiB swap) runs `flip web` and `flip scorer` with separate
+soft Go heap limits. The load test's 512 MiB gate sums resident and swapped
+memory across both services, including the scorer's live Blood worker.
 
 - `flip web`, 430 MiB: about 140 MiB serving, plus headroom for simultaneous
   sign-ins, whose 64 MiB Argon2id buffers are garbage once the hash returns.
   Near the limit, the runtime reclaims them sooner. `web.env` can override
   the value, because `EnvironmentFile` wins over `Environment`.
-- The scorer, 320 MiB: one cycle's working heap.
+- The scorer gets 320 MiB for its Go heap. Its short-lived `flip-score`
+  process allocates separately and exits before publication.
 - Memory beyond the limits is live request state. Unbounded concurrency on
   one vCPU once grew it until the kernel OOM-killed `flip web` (#464). The
   request cap in [architecture](architecture.md) ("Serving requests") bounds it.
@@ -58,6 +59,31 @@ runs as `flip-market`, beside the collector, because a cycle writes
 a second. An unreadable generation logs `flip web: refused generation file`
 and installs nothing. The installed generation then ages out, and `/health`
 reports a stopped scorer.
+
+The unit sets `FLIP_BLOOD_SCORER=/opt/flip/bin/flip-score`. The scorer
+resolves that path at startup, so a release switch keeps the old process
+paired with its worker until restart. A missing or non-executable path stops
+startup. If the worker exits unsuccessfully, exceeds two minutes or returns
+an invalid batch, the scorer publishes a failed generation and retries at
+the next tick. Shutdown and market inputs that exceed the [request
+limits](architecture.md#market-path) leave the previous generation in place.
+
+To run the same scoring path locally on Linux amd64 or macOS arm64, use
+the repository's Go toolchain and Clang 16 or later. The build script
+verifies the pinned Blood archive, runs native tests and compares a complete
+generation against Go. `BLOOD_ARCHIVE` can name a local copy of the tarball.
+
+```sh
+go build -o bin/flip ./cmd/flip
+deploy/build-scorer.sh bin/flip-score
+FLIP_BLOOD_SCORER="$PWD/bin/flip-score" bin/flip scorer
+```
+
+The startup log names the worker and the cycle log includes `score Blood`.
+Leave the variable unset to run the Go control. To switch a running service
+back to Go, clear the variable in a systemd override and restart
+`flip-scorer.service`. Check `flip scorer ready` as the market user against
+the service's generation directory after the next publication.
 
 The units' `CPUWeight` comments explain how the CPU is shared. On the host,
 at `CPUWeight=50`, cycles under a saturating 25-Account load took 49–70 s of
@@ -84,12 +110,13 @@ Accounts. That includes the unattended merges `ticket-afk.sh` makes. A push to
    identity. It passes just the deployed revision to the next runner.
 3. On a fresh runner outside the production environment, `build` compares the
    revisions with [`shipped-changes.sh`](../deploy/shipped-changes.sh).
-   If the server, website, Go modules, Caddyfile, Caddy pin, units and user
+   If the server, Blood worker, website, Go modules, Caddyfile, Caddy pin, units and user
    and directory declarations are unchanged, the run ends before any backup
    or restart. A comparison error fails the run. An unknown hand-installed
    release still triggers a build.
-4. The same build runner compiles the Linux binary, installs web dependencies
-   and builds the website. It uploads only the application and its revision.
+4. The same build runner compiles the Linux Go executable and the pinned
+   Blood worker, tests their agreement, installs web dependencies and builds
+   the website. It uploads only the application and its revision.
 5. On another fresh runner, `deploy` verifies the artifact, assembles the
    release and connects to the host. Both SSH jobs enter the `production`
    environment. Neither installs dependencies or runs the application.
@@ -158,8 +185,8 @@ checks the build's artifact ID and SHA-256 against the
 [GitHub artifact record](https://docs.github.com/en/rest/actions/artifacts#get-an-artifact)
 and the downloaded bytes. The repository, branch, workflow run, attempt
 (in the artifact name) and commit must match. Only regular application files
-under `web/dist/` and the `bin/flip` executable enter the release from the
-artifact. These checks bind the bytes to this run. Continue reviewing changes
+under `web/dist/`, the executables `bin/flip` and `bin/flip-score`, and
+`bin/flip-score.NOTICES` enter the release from the artifact. These checks bind the bytes to this run. Continue reviewing changes
 to build dependencies and to `main`, which controls the code that runs on the host.
 
 Before merging the release workflow change, complete these steps in order.
@@ -197,7 +224,7 @@ runner with dependency installation. For a release already installed, use
 ### Host installation
 
 `/opt/flip` links to `/opt/flip-releases/COMMIT/`, containing `bin/flip`,
-`web/dist` and `deploy/`. Deployment validates Caddy and the units, takes an
+`bin/flip-score`, `bin/flip-score.NOTICES`, `web/dist` and `deploy/`. Deployment validates Caddy and the units, takes an
 off-host backup and switches releases. It then installs the release's
 `sysusers.d` and `tmpfiles.d` declarations into `/etc` and applies them, which
 creates the market user and corrects its directories' modes and owners; both
@@ -633,15 +660,18 @@ before starting Caddy.
    install -m 755 "$(deploy/validate-caddy.sh --bin)" /usr/local/bin/caddy
    ```
 
-3. **flip.** Build the release on a trusted machine:
+3. **flip.** Build on a trusted Ubuntu 24.04 amd64 machine with Clang.
+   The production host needs neither compiler.
 
    ```sh
-   GOOS=linux GOARCH=amd64 CGO_ENABLED=0 go build -trimpath -o bin/flip ./cmd/flip
+   CGO_ENABLED=0 go build -trimpath -o bin/flip ./cmd/flip
+   deploy/build-scorer.sh bin/flip-score
    (cd web && npm ci && npm run build)
    ```
 
-   Copy `bin/flip`, `web/dist` and `deploy/` into `/opt/flip-releases/COMMIT/`,
-   preserving those paths, then `ln -s /opt/flip-releases/COMMIT /opt/flip`.
+   Copy `bin/flip`, `bin/flip-score`, `bin/flip-score.NOTICES`, `web/dist` and
+   `deploy/` into `/opt/flip-releases/COMMIT/`, preserving paths and executable
+   modes, then `ln -s /opt/flip-releases/COMMIT /opt/flip`.
    Subsequent releases use [pushed deploys](#pushed-deploys).
 
 4. **The loopback certificate.** On the trusted machine, create a private CA

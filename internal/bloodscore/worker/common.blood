@@ -1,0 +1,26 @@
+namespace scoring
+
+pub struct Series {
+    start: f64, bucket: f64,
+    bid: Vec<f64>, ask: Vec<f64>, bid_vol: Vec<f64>, ask_vol: Vec<f64>,
+}
+
+// Go 1.26 arm64 fuses selected multiply-adds throughout scoring. On
+// amd64 with AVX and FMA, only math.Exp uses fused operations here.
+@derive(Copy)
+pub enum Arithmetic { Aarch64, X86_64, X86_64Fma }
+
+@derive(Copy)
+pub struct ScoringContext { now: f64, arch: Arithmetic }
+
+pub fn mul_add(arch: Arithmetic, x: f64, y: f64, z: f64) -> f64 {
+    if arch is .Aarch64 { std.f64.fma(x, y, z) } else { x * y + z }
+}
+
+@derive(Copy)
+pub struct Tier { minutes: i64, horizon: f64, sell_window: f64 }
+
+pub struct Item {
+    id: i64, limit: i64, exempt: bool,
+    five: Series, hourly: Series,
+}

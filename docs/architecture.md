@@ -7,7 +7,7 @@ and [ADR 0013](adr/0013-account-scoped-typescript-frontend.md).
 
 ```
 cmd/flip ── composes everything; owns the wiki fetch pipeline (fetchStage, marketScorer)
-   │         `flip scorer` scores the market; `flip web` serves (two processes)
+   │         `flip scorer` runs `flip-score` once per cycle, `flip web` serves
    │
    ├─ internal/tradelog/web ─ HTTP: route policy, Principals, handlers
    │     installs scorer generations; gets a one-item Market from cmd/flip for
@@ -163,8 +163,8 @@ email or password), and personal data needs `VerifiedBrowser`.
 
 ```
 flip scorer (own process; no owner, no journal)
-  fetch once → score each tier under snapshot.MarketConfig (Account values cleared)
-  → one snapshot.Generation → FLIP_GENERATION_DIR/current
+  fetch once → global Prefilter → flip-score prices all tiers in Blood
+  → evaluate checks each tier → one snapshot.Generation → FLIP_GENERATION_DIR/current
 
 flip web (no fetch, no model pass, no market.db)
   load at startup, poll each second → snapshot.Store installs it whole,
@@ -182,18 +182,29 @@ the Prefilter measurement of every `/mapping` item, not only the ~1,000
 admitted. Scoring with Account values cleared means no Account can remove
 another's candidates.
 
+`internal/bloodscore` sends 24 hours of five-minute buckets, raw hourly
+history, item IDs, buy limits, tax exemptions, the market clock and the two
+windows from each tier's `snapshot.MarketConfig`. Blood prices each item and
+returns its market facts and selected Quote, including both fill ladders.
+Go applies the same check table as `flip explain` and publishes the generation
+([ADR 0023](adr/0023-blood-market-scoring.md)).
+
 | Market data | Maximum |
 | --- | ---: |
 | Wiki `/mapping` | 4 MiB |
 | Wiki `/latest`, `/1h`, `/5m` | 2 MiB each |
 | Wiki `/timeseries` | 128 KiB per item and timestep |
 | Wiki error preview | 200 bytes |
+| Blood worker request | 128 MiB, up to 65,536 hourly buckets per item |
+| Blood worker response | 128 MiB, up to 2,048 bytes per item and tier |
 | Generation file (`current`) | 64 MiB |
 | Decoded fields and index entries | 128 MiB |
 | Generation number (`published`) | 21 bytes |
 
 Wiki limits cover decompressed bodies and cached JSON. A reader may probe
-one extra byte. Oversized updates leave the previous data and its age intact.
+one extra byte. Oversized Wiki updates and market batches too large to send
+to Blood leave the previous data and its age intact. An invalid or oversized
+worker response fails the cycle.
 
 - **Staleness.** A tier scored more than twice `MarketSnapshotIntervalSeconds`
   ago answers 503, judged by `flip web`'s own interval and clock, so a stopped
@@ -239,6 +250,9 @@ One host: Caddy, one `flip web` per journal and one `flip scorer`, as systemd
 services ([`deployment.md`](deployment.md)), recovered from the hourly
 encrypted off-host backup.
 
+- **`FLIP_BLOOD_SCORER`** selects the absolute worker executable for
+  `flip scorer`. The service sets it to `/opt/flip/bin/flip-score`. Unset
+  selects the in-process Go scorer. See [running locally](deployment.md#scheduler-cycle).
 - **`FLIP_GENERATION_DIR`** (default `data/generations`, relative to the
   working directory) is an environment variable, not a config key, because the
   two processes run as different users and both units must name one absolute path.

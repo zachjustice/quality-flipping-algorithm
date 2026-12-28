@@ -4,7 +4,10 @@ The scarce resource is a Grand Exchange Slot, so the shortlist is ranked by
 expected gp/slot-hr, not ROI or gross profit. This file maps how a
 Recommendation is made and records reasoning code cannot show; formulas,
 constants and check order live in `internal/evaluate`, `internal/estimators`
-and `internal/taxes`, pinned by tests.
+and `internal/taxes`, pinned by tests. The scheduled market pass implements
+the same pricing and estimation in [Blood](adr/0023-blood-market-scoring.md).
+Changes to either implementation must match the other through the complete
+published generation, including failed checks and both fill ladders.
 
 ## Market data
 

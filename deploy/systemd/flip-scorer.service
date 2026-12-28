@@ -17,6 +17,7 @@ WorkingDirectory=/var/lib/flip-market
 # flip-web.service names the same directory. Its setgid bit and the umask
 # below leave each generation readable, not writable, by the flip group.
 Environment=FLIP_GENERATION_DIR=/var/lib/flip-generations
+Environment=FLIP_BLOOD_SCORER=/opt/flip/bin/flip-score
 # A soft Go heap limit of its own, apart from flip-web's. In the 2026-10-31
 # soak the cycle, then inside flip-web, added roughly 135-230 MiB to its
 # resident memory; this covers that with headroom (docs/deployment.md#memory).
