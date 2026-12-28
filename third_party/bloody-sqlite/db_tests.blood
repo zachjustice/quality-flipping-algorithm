@@ -83,7 +83,7 @@ test "linked SQLite matches the pinned release and build options" {
         defer db.close()?
         assert first_text(db, "SELECT sqlite_version()")? == "3.53.3"
         assert first_text(db, "SELECT sqlite_source_id()")? == "2026-06-26 20:14:12 d4c0e51e4aeb96955b99185ab9cde75c339e2c29c3f3f12428d364a10d782c62"
-        assert first_text(db, "SELECT sqlite_compileoption_used('THREADSAFE=0')")? == "1"
+        assert first_text(db, "SELECT sqlite_compileoption_used('THREADSAFE=1')")? == "1"
         assert first_text(db, "SELECT sqlite_compileoption_used('OMIT_LOAD_EXTENSION')")? == "1"
         assert first_text(db, "SELECT sqlite_compileoption_used('ENABLE_FTS5')")? == "1"
         assert first_text(db, "SELECT sqlite_compileoption_used('DEFAULT_MEMSTATUS=0')")? == "1"
@@ -253,6 +253,9 @@ test "a statement that SQLite refuses names SQLite's error" {
         let out = try { db.exec("CREATE TABL x(a)")?; "ok" } catch { DbError { code, text } => "$code|$text" }
         assert out.starts_with("1|")
         assert out.contains("syntax error")
+        let missing = try { db.prepare("SELECT * FROM absent_table")?.finalize()?; "ok" } catch { DbError { code, text } => "$code|$text" }
+        db.exec("SELECT 1")?
+        assert missing == "1|no such table: absent_table"
     }
 }
 

@@ -139,3 +139,30 @@ The Blood test queries the linked engine through a disposable connection.
 It failed on the old 3.45.1 engine and separately on a 3.53.3 build with
 TEMP_STORE changed to 2. Retain all seven current options for this step.
 THREADSAFE=0 still requires process-wide serialization until F2.
+
+## F2 • Concurrent connections and error ownership
+
+Build serialized SQLite and request FULLMUTEX on each open. Keep one
+owner for a connection and its statements through transaction, row reads
+and cleanup. The recursive connection mutex covers multi-call bridge
+operations including the diagnostic copy. Close and finalize require
+exclusive lifetime ownership. Raw handles must stay inside that scope.
+
+ThreadSanitizer reported a cold WAL index initialization write in
+walIndexReadHdr racing a read in walTryBeginRead on simultaneous opens.
+Keeping a seed connection live hid the report. Keep the cold test and use
+SQLite's application mutex APP1 around the initial setup script. This
+orders setup even across files, so a busy setup may delay another open.
+Existing sessions run independently. Revisit startup waits with F4/F6.
+
+Each fallible private bridge call accepts caller-owned storage for a native
+32-bit code and 512 bytes of NUL-terminated text. Read it on failure only,
+before reusing that storage. Blood copies the text into DbError. Thread
+local storage would still lose earlier results on the same thread.
+The original research probe targets the upstream ABI. Use checks/F2.c
+for the fork. Extended error classification remains F3.
+
+Run `bash tools/blood-sqlite/checks/F2.sh` with S2 host prerequisites
+and Clang with ThreadSanitizer. The check instruments both the bridge
+and amalgamation, stresses eight separate handles on one synthetic file,
+then runs the offline Blood gate.

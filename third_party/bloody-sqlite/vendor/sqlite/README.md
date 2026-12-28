@@ -19,7 +19,7 @@ Blood 0.0.25 builds both C sources in package.blood with -O3 -w.
 src/c/db_sqlite.c includes sqlite3.c with these settings
 
 ```
-SQLITE_THREADSAFE=0
+SQLITE_THREADSAFE=1
 SQLITE_OMIT_LOAD_EXTENSION=1
 SQLITE_ENABLE_FTS5=1
 SQLITE_DEFAULT_MEMSTATUS=0
@@ -28,7 +28,7 @@ SQLITE_TEMP_STORE=1
 SQLITE_OMIT_SHARED_CACHE=1
 ```
 
-Serialize all SQLite operations across connections until F2.
+Each open requests FULLMUTEX. Separate connections can run concurrently.
 
 ## Updating
 

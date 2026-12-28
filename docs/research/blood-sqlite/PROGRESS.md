@@ -26,3 +26,11 @@ Checks — Verified the official archive and extracted files against the [SQLite
 Review — F1 passes independent read-only review. No blocking standards or specification findings across all ten changed and new files.
 
 Risks — Linux testing used amd64 emulation. Native Linux remains unverified. THREADSAFE=0 and shared error state remain unchanged pending F2. The production Go backend is unchanged.
+
+## F2 — Completed F2. Enabled serialized SQLite, replaced global errors with operation-owned snapshots, protected diagnostic capture, removed the shared copy buffer and synchronized cold WAL initialization. Added a repeatable ThreadSanitizer gate. No Git writes.
+
+Checks — Reproduced the baseline error overwrite and THREADSAFE=0. The initial stress test exposed a cold WAL initialization race. After the fix, bash tools/blood-sqlite/checks/F2.sh and three additional native stress runs passed 8,000 total rounds across eight concurrent connections without reported races or error cross-talk. bash tools/blood-sqlite/checks/F1.sh passed on macOS arm64 and emulated Linux amd64 with 22/22 Blood tests, zero skips and byte-identical offline builds on both platforms. Shell syntax and git diff HEAD --check passed.
+
+Review — F2 passes independent read-only review. No blocking standards or specification findings across all ten changed and new files.
+
+Risks — Initial connection setup is serialized across files, so a busy setup may delay another open. ThreadSanitizer ran on macOS arm64. Linux regression coverage used amd64 emulation. Extended error classification remains F3.
