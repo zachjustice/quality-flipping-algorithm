@@ -193,3 +193,35 @@ and the repository Go toolchain and modules. The gate uses synthetic
 files and the Go reference backend for journal redaction. Shared cache
 is disabled, so exercise extended LOCKED classification with code 262
 in Blood and provoke primary LOCKED with an active reader in C.
+
+## F4 • Physical connection settings
+
+Use Db.open_with and OpenOptions for explicit session settings. The
+journal profile and open_edit request WAL, FULL, foreign keys and 5000 ms.
+Market requests the same durability and timeout with foreign keys disabled.
+Read-only opens require unchanged journal mode. Only the internal disposable
+part mode selects journal and synchronous OFF. The default edit previously
+returned synchronous 1 on a fresh file.
+
+Reserve the .part suffix in a caller-controlled build directory. Reject
+NUL before stale part removal and again at the bridge. For disposable
+opens require the suffix, SQLite NOFOLLOW and a singly linked regular
+file before disabling durability. A caller resuming an existing part
+must own it exclusively. These checks cannot establish the provenance
+of an ordinary file placed at the reserved name.
+
+Check WAL assignment results and read back each setting on the same
+connection after schema access. A missing or conflicting result fails
+with wrapper error 1009. SQLite errors keep their extended code. A WAL
+conversion can persist even if a subsequent session check fails.
+
+Keep F2's startup mutex for cold WAL initialization. Use a monotonic
+budget for mutex admission and BUSY/LOCKED retries together. Disable
+SQLite waits during setup, release the mutex before sleeping and install
+the requested timeout before handoff. Zero allows one attempt. Keep
+intermediate errors private so a successful retry leaves caller diagnostics
+untouched. The budget bounds retry waits, not filesystem operations.
+
+Run `bash tools/blood-sqlite/checks/F4.sh` with F2 prerequisites. It races
+six processes on a new database, exercises lock expiry and injects ignored
+PRAGMAs with SQLite's authorizer before the threaded and Blood gates.

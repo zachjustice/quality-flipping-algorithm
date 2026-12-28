@@ -42,3 +42,11 @@ Checks — A scratch mutation moving the wrapper tag to bit 30 passed the old te
 Review — F3 passes independent read-only review. The previous wrapper-test finding is resolved. No blocking standards or specification findings remain.
 
 Risks — Verified on macOS arm64 only. Extended LOCKED classification uses synthetic code 262. Identity redaction was exercised through the Go reference backend. Part-file removal failure after an integrity failure lacks direct regression coverage.
+
+## F4 — Completed F4 and addressed all review findings. Every connection verifies its session settings before handoff. Disposable opens reject embedded NULs, symlinks, hard links and non-part paths. Contention timing is measured independently, and each expected failure uses a fresh diagnostic snapshot. No Git writes.
+
+Checks — Reproduced both reported disposable-open bypasses before fixing them. bash tools/blood-sqlite/checks/F4.sh passed six simultaneous process opens, injected PRAGMA failures, 50.14 ms elapsed against a 50 ms budget, 2,000 ThreadSanitizer rounds and 27/27 Blood tests with zero skips. Scratch mutations confirmed detection of a tenfold clock error and a missing diagnostic. F3.sh and S2.sh passed, including reproducible offline builds. Fork checksums, shell syntax and git diff HEAD --check passed.
+
+Review — F4 passes independent read-only review. All previous findings are resolved. No blocking standards or specification issues remain.
+
+Risks — Verified on macOS arm64 only. Resuming a disposable part requires an exclusively owned build directory. The retry budget bounds contention waits, not filesystem latency. WAL conversion can persist if a subsequent session check fails.

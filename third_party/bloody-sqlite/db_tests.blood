@@ -569,3 +569,60 @@ test "contention uses the SQLite family only" {
     let e = wrapper_error(5, "not busy")
     assert primary_code(e.code) == 0 && !is_contention(e.code)
 }
+
+priv fn change_session(path: str) needs { DbFlat, std.sys.Fs } fails { DbError, std.sys.IoError } {
+    let first = Db.open_edit(path)?
+    defer first.close()?
+    assert first_text(first, "PRAGMA synchronous")? == "2"
+    first.exec("PRAGMA synchronous=NORMAL; PRAGMA foreign_keys=OFF; PRAGMA busy_timeout=0")?
+}
+
+test "journal replacements and market connections apply their own session" {
+    provide { DbFlat, std.sys.Host } {
+        let t = std.test.TempDir.with_prefix("db")?
+        defer std.test.TempDir.close(move t)?
+        let path = "${std.test.TempDir.path(t)}/sessions.db"
+        change_session(path)?
+        let journal = Db.open_with(path, OpenOptions { read_only: false, wal: true, synchronous: 2, foreign_keys: true, busy_ms: 5000 })?
+        defer journal.close()?
+        assert first_text(journal, "PRAGMA journal_mode")? == "wal"
+        assert first_text(journal, "PRAGMA synchronous")? == "2"
+        assert first_text(journal, "PRAGMA foreign_keys")? == "1"
+        assert first_text(journal, "PRAGMA busy_timeout")? == "5000"
+        let market = Db.open_with("${std.test.TempDir.path(t)}/market.db", OpenOptions { read_only: false, wal: true, synchronous: 2, foreign_keys: false, busy_ms: 5000 })?
+        defer market.close()?
+        assert first_text(market, "PRAGMA journal_mode")? == "wal"
+        assert first_text(market, "PRAGMA synchronous")? == "2"
+        assert first_text(market, "PRAGMA foreign_keys")? == "0"
+        let reader = Db.open_with(path, OpenOptions { read_only: true, wal: false, synchronous: 1, foreign_keys: false, busy_ms: 37 })?
+        defer reader.close()?
+        assert first_text(reader, "PRAGMA query_only")? == "1"
+        assert first_text(reader, "PRAGMA synchronous")? == "1"
+        assert first_text(reader, "PRAGMA busy_timeout")? == "37"
+    }
+}
+
+test "disposable opens reject NUL before cleanup and resume a real part" {
+    provide { DbFlat, std.sys.Host } {
+        let t = std.test.TempDir.with_prefix("db")?
+        defer std.test.TempDir.close(move t)?
+        let path = "${std.test.TempDir.path(t)}/live.db"
+        change_session(path)?
+        let zero: [u8; 1] = [0]
+        let nul = std.text.from_utf8_slice(zero) ?? ""
+        let bad = "${path}${nul}other"
+        let fresh = try { Db.open_new(bad)?.close_keep()?; "opened" } catch {
+            DbError { code, .. } => "${wrapper_code(code)}"
+            std.sys.IoError { .. } => "io"
+        }
+        assert fresh == "1001"
+        assert present(path) == "yes"
+        let resume = try { Db.reopen_new(bad)?.close_keep()?; "opened" } catch { DbError { code, .. } => "${wrapper_code(code)}" }
+        assert resume == "1001"
+        Db.open_new(path)?.close_keep()?
+        let part = Db.reopen_new(path)?
+        defer part.close()?
+        assert first_text(part, "PRAGMA journal_mode")? == "off"
+        assert first_text(part, "PRAGMA synchronous")? == "0"
+    }
+}

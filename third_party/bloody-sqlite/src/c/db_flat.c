@@ -4,6 +4,8 @@
 // Distinct connections may run concurrently.
 // Codes: 0 is success; SQLite's own codes otherwise (100 = a row, 101 = done); bit 31 tags wrapper failures.
 #include <stdint.h>
+#include <time.h>
+#include <sys/stat.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -97,36 +99,155 @@ uint32_t bsq_version(uint8_t *out, size_t cap) {
   return put(v, strlen(v), out, cap);
 }
 
-// mode 0: read and write, created if missing, write-ahead log.
-// mode 1: read only; the file must exist.
-// mode 2: read and write, created if missing, no journal and no syncing: only for a file that is renamed when complete.
-// Every mode reads the header at once, so a file that is not a database is refused here, not at the first query.
-uint64_t bsq_open(const uint8_t *path, size_t pn, uint32_t mode, uint8_t *error, size_t cap) {
+#define BSQ_SESSION BSQ_WRAPPER(1009)
+
+typedef struct {
+  uint32_t mode, wal, sync, fk, busy_ms;
+} OpenOptions;
+
+typedef struct { int rows; char value[32]; } Scalar;
+
+static int read_scalar(void *data, int n, char **values, char **names) {
+  Scalar *s = data;
+  (void)names;
+  s->rows++;
+  if (n == 1 && values[0] && strlen(values[0]) < sizeof s->value)
+    strcpy(s->value, values[0]);
+  return 0;
+}
+
+// Unknown PRAGMAs may succeed with no row. Assignments may return the old mode.
+static uint32_t verify(sqlite3 *db, ErrorOut err, const char *sql, const char *expected) {
+  Scalar result = {0};
+  int rc = sqlite3_exec(db, sql, read_scalar, &result, NULL);
+  if (rc != SQLITE_OK) return fail_db(err, db, rc);
+  if (result.rows != 1 || strcmp(result.value, expected))
+    return fail_code(err, BSQ_SESSION, sql);
+  return 0;
+}
+
+static uint32_t configure(sqlite3 *db, ErrorOut err, OpenOptions o) {
+  const char *journal = o.mode == 2 ? "off" : o.wal ? "wal" : NULL;
+  uint32_t rc;
+  Scalar original = {0};
+  if (!journal) {
+    int status = sqlite3_exec(db, "PRAGMA journal_mode", read_scalar, &original, NULL);
+    if (status != SQLITE_OK) return fail_db(err, db, status);
+    if (original.rows != 1 || !original.value[0] || !strcmp(original.value, "off"))
+      return fail_code(err, BSQ_SESSION, "invalid initial journal mode");
+    journal = original.value;
+  } else {
+    rc = verify(db, err, o.wal ? "PRAGMA journal_mode=WAL" : "PRAGMA journal_mode=OFF", journal);
+    if (rc) return rc;
+  }
+  char setup[192];
+  snprintf(setup, sizeof setup,
+           "PRAGMA synchronous=%u; PRAGMA foreign_keys=%u; PRAGMA query_only=%d;"
+           "PRAGMA cache_size=-8192; SELECT count(*) FROM sqlite_master;",
+           o.sync, o.fk, o.mode == 1);
+  int status = sqlite3_exec(db, setup, NULL, NULL, NULL);
+  if (status != SQLITE_OK) return fail_db(err, db, status);
+  rc = verify(db, err, "PRAGMA journal_mode", journal);
+  if (rc) return rc;
+  const char *levels[] = {"0", "1", "2", "3"};
+  rc = verify(db, err, "PRAGMA synchronous", levels[o.sync]);
+  if (rc) return rc;
+  rc = verify(db, err, "PRAGMA foreign_keys", o.fk ? "1" : "0");
+  if (rc) return rc;
+  rc = verify(db, err, "PRAGMA query_only", o.mode == 1 ? "1" : "0");
+  if (rc) return rc;
+  rc = verify(db, err, "PRAGMA cache_size", "-8192");
+  if (rc) return rc;
+
+  status = sqlite3_busy_timeout(db, (int)o.busy_ms);
+  if (status != SQLITE_OK) return fail_db(err, db, status);
+  char timeout[16];
+  snprintf(timeout, sizeof timeout, "%u", o.busy_ms);
+  return verify(db, err, "PRAGMA busy_timeout", timeout);
+}
+
+static int64_t now_ms(void) {
+  struct timespec t;
+  if (clock_gettime(CLOCK_MONOTONIC, &t)) return -1;
+  return (int64_t)t.tv_sec * 1000 + t.tv_nsec / 1000000;
+}
+
+// Serialize cold WAL index initialization (F2). Share one retry budget between
+// admission and SQLite contention. Never sleep holding the startup mutex.
+static uint32_t setup_session(sqlite3 *db, ErrorOut err, OpenOptions o) {
+  sqlite3_mutex *startup = sqlite3_mutex_alloc(SQLITE_MUTEX_STATIC_APP1);
+  int64_t start = now_ms();
+  if (start < 0) return fail_code(err, BSQ_SESSION, "startup clock unavailable");
+  for (;;) {
+    uint32_t rc;
+    if (sqlite3_mutex_try(startup) == SQLITE_OK) {
+      int status = sqlite3_busy_timeout(db, 0);
+      rc = status == SQLITE_OK ? configure(db, err, o) : fail_db(err, db, status);
+      sqlite3_mutex_leave(startup);
+    } else {
+      rc = fail_code(err, SQLITE_BUSY, "connection setup busy");
+    }
+    if ((rc & 255) != SQLITE_BUSY && (rc & 255) != SQLITE_LOCKED) return rc;
+    int64_t now = now_ms();
+    if (now < start || now - start >= o.busy_ms) return rc;
+    sqlite3_sleep(1);
+    now = now_ms();
+    if (now < start || now - start >= o.busy_ms) return rc;
+  }
+}
+
+// Mode 0 edits, 1 reads, 2 builds a disposable part file.
+uint64_t bsq_open_options(const uint8_t *path, size_t pn, uint32_t mode, uint32_t wal,
+                          uint32_t sync, uint32_t fk, uint32_t busy_ms, uint8_t *error, size_t cap) {
   ErrorOut err = {error, cap};
-  if (!path || pn == 0 || pn > 4000 || mode > 2) { fail_code(err, BSQ_BAD_ARG, "bad path or mode"); return 0; }
+  if (!path || pn == 0 || pn > 4000 || memchr(path, 0, pn) || mode > 2) {
+    fail_code(err, BSQ_BAD_ARG, "bad path or mode");
+    return 0;
+  }
+  if (mode == 2 && (pn <= 5 || memcmp(path + pn - 5, ".part", 5))) {
+    fail_code(err, BSQ_BAD_ARG, "expected disposable part path");
+    return 0;
+  }
+  if (wal > 1 || (wal && mode != 0) ||
+      sync > 3 || (sync == 0) != (mode == 2) || fk > 1 || busy_ms > INT_MAX) {
+    fail_code(err, BSQ_BAD_ARG, "bad session options");
+    return 0;
+  }
   char *raw = cstring(path, pn);
   if (!raw) { fail_code(err, BSQ_NO_MEMORY, "out of memory"); return 0; }
   char *p = open_db_path(raw);
   free(raw);
   if (!p) { fail_code(err, BSQ_NO_MEMORY, "out of memory"); return 0; }
   int flags = mode == 1 ? SQLITE_OPEN_READONLY : (SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE);
+  if (mode == 2) flags |= SQLITE_OPEN_NOFOLLOW;
   sqlite3 *db = NULL;
   int rc = sqlite3_open_v2(p, &db, flags | SQLITE_OPEN_FULLMUTEX | SQLITE_OPEN_EXRESCODE, NULL);
   free(p);
   if (rc != SQLITE_OK) { fail_db(err, db, rc); sqlite3_close(db); return 0; }
-  sqlite3_busy_timeout(db, 5000);
-  const char *setup =
-      mode == 0 ? "PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL; PRAGMA cache_size=-8192; SELECT count(*) FROM sqlite_master;"
-      : mode == 1 ? "PRAGMA query_only=1; PRAGMA cache_size=-8192; SELECT count(*) FROM sqlite_master;"
-      : "PRAGMA journal_mode=OFF; PRAGMA synchronous=OFF; PRAGMA cache_size=-8192; SELECT count(*) FROM sqlite_master;";
-  // A cold WAL index can be initialized while another opener reads its header.
-  // Order initial schema reads only. Existing connections never need this lock.
-  sqlite3_mutex *startup = sqlite3_mutex_alloc(SQLITE_MUTEX_STATIC_APP1);
-  sqlite3_mutex_enter(startup);
-  rc = sqlite3_exec(db, setup, NULL, NULL, NULL);
-  sqlite3_mutex_leave(startup);
-  if (rc != SQLITE_OK) { fail_db(err, db, rc); sqlite3_close_v2(db); return 0; }
+  // NOFOLLOW rejects symlinks. A hard link can also alias a live database.
+  if (mode == 2) {
+    const char *file = sqlite3_db_filename(db, "main");
+    struct stat st;
+    if (!file || stat(file, &st) || !S_ISREG(st.st_mode) || st.st_nlink != 1) {
+      fail_code(err, BSQ_BAD_ARG, "expected unshared regular part file");
+      sqlite3_close(db);
+      return 0;
+    }
+  }
+  OpenOptions options = {mode, wal, sync, fk, busy_ms};
+  // A retried BUSY must never escape through a successful open's snapshot.
+  uint8_t scratch[BSQ_ERROR_SIZE] = {0};
+  uint32_t failure = setup_session(db, (ErrorOut){scratch, sizeof scratch}, options);
+  if (failure) {
+    fail_code(err, failure, (const char *)scratch + sizeof(uint32_t));
+    sqlite3_close_v2(db);
+    return 0;
+  }
   return (uint64_t)(uintptr_t)db;
+}
+
+uint64_t bsq_open(const uint8_t *path, size_t pn, uint32_t mode, uint8_t *error, size_t cap) {
+  return bsq_open_options(path, pn, mode, mode == 0, mode == 2 ? 0 : 2, mode != 2, 5000, error, cap);
 }
 
 uint32_t bsq_close(uint64_t h, uint8_t *error, size_t cap) {
@@ -360,7 +481,6 @@ static uint32_t copy_bytes(ErrorOut err, const char *from, const char *to) {
 #include <fcntl.h>
 #include <errno.h>
 #include <unistd.h>
-#include <sys/stat.h>
 #if defined(__APPLE__)
 #include <sys/clonefile.h>
 #endif

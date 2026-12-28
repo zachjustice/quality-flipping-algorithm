@@ -33,6 +33,7 @@ extern service DbFlat {
     fn version(mut out: [u8]) -> u32 = "bsq_version"
     fn error_code(err: [u8]) -> u32 = "bsq_error_code"
     fn open(path: [u8], mode: u32, mut err: [u8]) -> u64 = "bsq_open"
+    fn open_options(path: [u8], mode: u32, wal: u32, sync: u32, fk: u32, busy_ms: u32, mut err: [u8]) -> u64 = "bsq_open_options"
     fn close(h: u64, mut err: [u8]) -> u32 = "bsq_close"
     fn exec(h: u64, sql: [u8], mut err: [u8]) -> u32 = "bsq_exec"
     fn prepare(h: u64, sql: [u8], mut err: [u8]) -> u64 = "bsq_prepare"
@@ -100,13 +101,44 @@ priv fn open_at(path: str, mode: u32) -> u64 needs { DbFlat } fails { DbError } 
     h
 }
 
+// Validate before any filesystem operation, including stale part removal.
+priv fn part_path(path: str) -> str fails { DbError } {
+    let bytes = std.bytes.of_str(path)
+    let i: u64 = 0
+    while i < bytes.len() {
+        if bytes[i] == 0 { fail wrapper_error(1001, "NUL in part path") }
+        i += 1
+    }
+    "${path}.part"
+}
+
 /// A new file at `path`. It is written as `path.part` beside it and renamed over `path` by `finish`, so readers see
 /// the old file, or the new one whole. A `path.part` left by a run that did not finish is removed first.
 pub fn Db.open_new(path: str) -> Db needs { DbFlat, std.sys.Fs } fails { DbError, std.sys.IoError } {
-    let part = "${path}.part"
+    let part = part_path(path)?
     if std.sys.Fs.exists(part)? { std.sys.Fs.remove(part)? }
     let h = open_at(part, 2)?
     Db { handle: h, path: path.clone(), part }
+}
+
+/// A false wal leaves the current journal mode unchanged. Synchronous uses
+/// SQLite levels 1 (NORMAL), 2 (FULL) or 3 (EXTRA). Only part files use OFF.
+pub struct OpenOptions {
+    read_only: bool
+    wal: bool
+    synchronous: u32
+    foreign_keys: bool
+    busy_ms: u32
+}
+
+pub fn Db.open_with(path: str, options: OpenOptions) -> Db needs { DbFlat } fails { DbError } {
+    let err: [u8; 516] = [0; 516]
+    let mode: u32 = if options.read_only { 1 } else { 0 }
+    let wal: u32 = if options.wal { 1 } else { 0 }
+    let fk: u32 = if options.foreign_keys { 1 } else { 0 }
+    let h = DbFlat.open_options(std.bytes.of_str(path), mode, wal, options.synchronous, fk, options.busy_ms, mut err)
+    if h == 0 { fail DbError { code: DbFlat.error_code(err), text: error_text(err) } }
+    Db { handle: h, path: "", part: "" }
 }
 
 /// A file for reading and writing, in write-ahead log mode. Several connections may read while one writes.
@@ -125,7 +157,7 @@ pub fn Db.handle_of(db: Db) -> u64 { db.handle }
 /// The file of a database made by `open_new` in an earlier process and not finished yet, opened again to add to it
 /// (no journal, as `open_new`). `finish` ends it as it does a new file; `close_keep` closes it and keeps the part.
 pub fn Db.reopen_new(path: str) -> Db needs { DbFlat } fails { DbError } {
-    let part = "${path}.part"
+    let part = part_path(path)?
     Db { handle: open_at(part, 2)?, path: path.clone(), part }
 }
 
@@ -276,7 +308,7 @@ pub fn copy_file(from: str, to: str, force_copy: bool) -> bool needs { DbFlat } 
 /// journal, so that `finish` renames it over `path`. `path` itself is not changed. A part left by a run that did not
 /// finish is removed first. Ends with `finish` (or `close_keep`, to be continued by another process).
 pub fn Db.open_part_copy(path: str, force_copy: bool) -> Db needs { DbFlat, std.sys.Fs } fails { DbError, std.sys.IoError } {
-    let part = "${path}.part"
+    let part = part_path(path)?
     if std.sys.Fs.exists(part)? { std.sys.Fs.remove(part)? }
     let _ = copy_file(path, part, force_copy)?
     let h = open_at(part, 2)?
