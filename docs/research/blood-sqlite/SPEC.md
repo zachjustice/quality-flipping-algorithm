@@ -1,0 +1,20 @@
+# Definition of done
+
+Ship a **local, production-capable candidate** that runs the existing flip CLI and web server through a Blood SQLite driver for both databases. Leave the current production selection and deployment untouched. A benchmark, a scorer invocation or an adapter that forwards operations directly to C from Go cannot satisfy this goal.
+
+## Required contracts
+
+- Keep existing DSNs or implement equivalent typed opens at every call site. Respect journal boundaries, user/Character isolation, all retained migrations, error redaction, statement caching and the market scan order. Use generated synthetic fixtures only. Preserve existing deployment, web, Plugin and CLI contracts.
+- Keep SQLite and its connection and statement lifetimes behind Blood. Validate and version handles. Copy input before retaining it across FFI. Enter and leave the runtime on the same OS thread. Ensure a trap, cancellation or poisoned connection cannot affect another request or retry a possibly committed write. Measure per-row crossing cost before choosing batch sizing.
+- Keep the Go reference build working with CGO_ENABLED=0. Provide an explicit candidate build with CGO_ENABLED=1 and tag bloodsqlite. Both must run from clean checkouts. Preserve release-matched flip-score, architecture and CPU baseline, host library compatibility, notices, service permissions and rollback. See deploy/build-scorer.sh, .github/workflows/release.yml, docs/deployment.md and ADR 0023.
+- Introduce tools/blood-sqlite/build.sh OUTPUT_DIR by G2. Build the native dependencies, expose a repeatable way to run tagged Go tests, and by A1 emit OUTPUT_DIR/bin/flip. Provide tools/blood-sqlite/test.sh for the full tagged suite. Run go test -count=1 -tags bloodsqlite ./internal/... with required linker settings and include the driver tests. Keep this reproducible on macOS arm64 and Linux amd64.
+- P2 adds tools/blood-sqlite/rehearse.sh. Build fresh release layouts for both backends with web/dist, scorer and Caddy. Run the full e2e module twice per e2e/README.md. Prove selection through actual Blood-only activity on both files, including CLI and web paths. A missing candidate library must fail closed. Start the old build on the candidate's files after writes, verify data, then switch back. Exercise an interrupted migration and recovery. Verify Linux amd64 artifacts on Linux amd64, using a local container if needed.
+- Run all gates locally or in disposable test environments. Never use customer data or live credentials. No push, PR, merge, host access, service restart or deploy. Document exact manual activation and rollback steps for the maintainer.
+
+## Proposed performance budget
+
+Run README V4 on an idle Linux amd64 host with identical durability, preload, concurrency and limits. Alternate the order over at least five paired runs after warmup. Record raw results, sample counts and host details. Use at least 1,000 requests per measured latency distribution. Compare median paired ratios per workload. Fail on p95 or p99 latency or peak RSS above 1.10 times reference, throughput below 0.95 times reference, incorrect results or unbounded growth. Treat an unavailable or noisy baseline as unresolved. These are starting budgets chosen for this project. Record changes with maintainer approval, never loosen them to clear a failure.
+
+## Verification protocol
+
+Each task adds a durable tools/blood-sqlite/checks/ID.sh runnable with bash from the repository root, including prerequisites for a fresh checkout. Fail on missing inputs, skipped required scenarios or unexpected outcomes. Assert behavior and include a negative control where meaningful. Retain test evidence in the task report. Do not rely on a previously built binary or a success marker. END and --verify rerun every task check, the untagged internal suite, the candidate suite and the release rehearsal. Missing checks fail closed. Release acceptance requires the actual host evidence above.
