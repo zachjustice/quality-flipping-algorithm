@@ -18,7 +18,7 @@ Apply SPEC.md to every row. Completion lives in PROGRESS.md.
 | F7 | F3 | Enforce statement, bind and typed result contracts. |
 | F8 | F7 | Track transaction and child resource lifetimes through completion. |
 | G1 | S1 F5 F6 F8 | Export versioned Blood C ABI for the fork. Test real concurrent file handles, invalid and stale IDs, traps, buffer ownership, shutdown and repeated Go thread transitions. |
-| G2 | G1 | Implement database/sql driver and connector satisfying internal/journal/stmt_cache.go sqliteConn. Test rows, results, context, savepoints, scripts, prepared bindings, errors and cancellation from Go. |
+| G2 | G1 | Implement database/sql driver and connector satisfying internal/journal/stmt_cache.go sqliteConn. Test rows, results, context, savepoints, scripts, prepared bindings, errors and cancellation from Go. Finish G2.sh with the mandatory driver benchmark in SPEC.md before A1. |
 | A1 | G2 | Add explicit build selection for journal, administration, snapshot, preview, migration and market opens. Reuse database/sql pooling and journal FIFO. Prove real Blood calls on both paths and no implicit fallback. |
 | A2 | A1 | Port scoped transaction and session cleanup behavior. Exercise zero-wait, rollback, cancellation, restore failure and snapshot isolation. |
 | A3 | A2 | Validate statement cache and streaming. Benchmark prepared loops. Keep F9 helpers unreachable from QFA unless hardened and measured in this task. |

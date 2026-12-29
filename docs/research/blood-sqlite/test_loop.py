@@ -6,7 +6,7 @@ import subprocess
 import tempfile
 import unittest
 
-from loop import BRANCH, DOC, WORK, PROGRESS, TOOLS
+from loop import BRANCH, DOC, WORK, PROGRESS, TOOLS, tasks, select
 
 FAKE = '''#!/usr/bin/env python3
 import json, os, pathlib, sys
@@ -41,6 +41,7 @@ class Controller(unittest.TestCase):
         (self.root / DOC).mkdir(parents=True)
         for name in ("PROGRESS.md", "BACKLOG.md", "loop.py", "ralph.sh"):
             shutil.copy(Path(__file__).parent / name, self.root / DOC)
+        (self.root / PROGRESS).write_text("# Verified work\n")
         (self.root / ".gitignore").write_text(".scratch/\n")
         fake = self.root / "codex"
         fake.write_text(FAKE)
@@ -67,6 +68,19 @@ class Controller(unittest.TestCase):
         self.assertEqual(self.git("rev-list", "--count", "HEAD"), "3")
         self.assertTrue((self.root / TOOLS / "checks/S2.sh").exists())
         self.assertEqual(self.git("status", "--porcelain"), "")
+
+    def test_failed_g2_check_blocks_integration(self):
+        prior = list(tasks())
+        prior = prior[:prior.index("G2")]
+        (self.root / PROGRESS).write_text("".join(f"## {key} — verified\n" for key in prior))
+        self.git("commit", "-am", "Ready for G2")
+        self.assertIsNone(select(tasks(), set(prior), {"G2"}))
+        self.invoke("fail", ok=False)
+        self.assertTrue((self.root / TOOLS / "checks/G2.sh").exists())
+        self.assertNotIn("## G2", (self.root / PROGRESS).read_text())
+        self.invoke("", "--resume")
+        self.invoke()
+        self.assertTrue((self.root / TOOLS / "checks/A1.sh").exists())
 
     def test_interrupt_requires_resume(self):
         self.invoke("interrupt", ok=False)

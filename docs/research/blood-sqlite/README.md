@@ -17,6 +17,8 @@ runner=docs/research/blood-sqlite/ralph.sh
 - Review findings and failed checks feed back into the next attempt. Default limit is three attempts per task per invocation, adjustable with `--attempts N`. A clean blocked task yields to independent work and is retried on the next invocation. A dirty task stays with its owner. After interruption or failure inspect `git status`, the diff and `.scratch/blood-sqlite/active.json`. Use `"$runner" --run --resume` to continue the same pending task at the same HEAD. If the commit itself failed, inspect the index and progress before recovering manually. The loop never resets files.
 - `--verify` reruns all 23 checks, both internal suites and the packaged release rehearsal. It fails until those exist and the reviewed backlog is complete. The controller can be tested offline with `python3 -B docs/research/blood-sqlite/test_loop.py`.
 
+**Performance checkpoint before A1.** G2 ends with a [driver benchmark](SPEC.md#driver-benchmark-before-a1). Check the G2 report for the worst workload and paired ratios. A failed or inconclusive comparison blocks app integration. V4 still measures the packaged app on native Linux amd64.
+
 ## Research baseline
 
 The following catalogue was measured on QFA 89f5cc0. The active plan above adds a Go adapter and production packaging to that earlier research. Start with S1 and S2. Treat the pure-Blood engine section as an alternative outside this queue.
