@@ -1,5 +1,6 @@
 """Exercise the real controller and Git in a temporary repository without an API call."""
 from pathlib import Path
+import json
 import os
 import shutil
 import subprocess
@@ -15,8 +16,15 @@ role = sys.argv[sys.argv.index("--sandbox")+1]
 key = prompt.split("Work only on ")[1].split(".")[0]
 case = os.environ.get("CASE")
 check = pathlib.Path("tools/blood-sqlite/checks", key+".sh")
+if "--json" in sys.argv:
+    print(json.dumps(dict(type="thread.started", thread_id=f"{key}-{role}")))
 files = []
 if role == "read-only":
+    if case == "safety":
+        print(json.dumps(dict(type="turn.failed", error=dict(
+            message="This content was flagged for possible cybersecurity risk."))))
+        print(json.dumps(dict(type="error", message="Worker session terminated.")))
+        sys.exit(1)
     status = "fix" if case == "reject" else "pass"
 elif case == "block" and key == "S1":
     status = "blocked"
@@ -27,7 +35,9 @@ else:
     files = [str(check)]
     if case == "mutate": check.write_text('echo changed >> "$0"; exit 0')
     if case == "extra": pathlib.Path("other").touch()
-    if case == "interrupt": sys.exit(7)
+    if case == "interrupt":
+        print("ERROR: Worker transport closed.", file=sys.stderr)
+        sys.exit(7)
 pathlib.Path(sys.argv[sys.argv.index("-o")+1]).write_text(json.dumps(
     dict(status=status, summary="summary", evidence="test", risks="", files=files)))
 '''
@@ -56,11 +66,12 @@ class Controller(unittest.TestCase):
     def git(self, *args):
         return subprocess.check_output(["git", *args], cwd=self.root, text=True).strip()
 
-    def invoke(self, case="", *args, ok=True):
-        proc = subprocess.run(["bash", str(DOC / "ralph.sh"), "--once", "--attempts", "1", *args],
+    def invoke(self, case="", *args, ok=True, attempts=1):
+        proc = subprocess.run(["bash", str(DOC / "ralph.sh"), "--once", "--attempts", str(attempts), *args],
                               cwd=self.root, text=True, capture_output=True,
                               env={**os.environ, "CASE": case, "PATH": str(self.root)+":"+os.environ["PATH"]})
         self.assertEqual(proc.returncode == 0, ok, proc.stdout + proc.stderr)
+        return proc
 
     def test_commit_then_advance(self):
         self.invoke()
@@ -83,10 +94,32 @@ class Controller(unittest.TestCase):
         self.assertTrue((self.root / TOOLS / "checks/A1.sh").exists())
 
     def test_interrupt_requires_resume(self):
-        self.invoke("interrupt", ok=False)
+        proc = self.invoke("interrupt", ok=False)
+        state = json.loads((self.root / WORK / "active.json").read_text())
+        folder = (self.root / state["folder"]).resolve()
+        log = folder / "implement.log"
+        self.assertIn("exited with status 7", proc.stderr)
+        self.assertIn("Worker transport closed.", proc.stderr)
+        self.assertIn(str(log), proc.stderr)
+        self.assertIn("Worker transport closed.", log.read_text())
         self.invoke(ok=False)
         self.invoke("", "--resume")
         self.assertIn("## S1", (self.root / PROGRESS).read_text())
+
+    def test_safety_flag_pauses_without_retrying(self):
+        proc = self.invoke("safety", ok=False, attempts=3)
+        state = json.loads((self.root / WORK / "active.json").read_text())
+        folder = (self.root / state["folder"]).resolve()
+        self.assertEqual(list(folder.parent.glob("attempt-*")), [folder])
+        self.assertIn("paused after a Codex safety flag", proc.stderr)
+        events = folder / "review.events.jsonl"
+        self.assertIn(str(events), proc.stderr)
+        self.assertIn("flagged for possible cybersecurity risk", proc.stderr)
+        for role, sandbox in (("implement", "workspace-write"), ("review", "read-only")):
+            with (folder / f"{role}.events.jsonl").open() as stream:
+                self.assertEqual(json.loads(next(stream))["thread_id"], f"S1-{sandbox}")
+            self.assertIn("Work only on S1.", (folder / f"{role}.prompt.txt").read_text())
+        self.assertEqual(self.git("rev-list", "--count", "HEAD"), "1")
 
     def test_no_commit_on_rejection_or_failure(self):
         self.invoke("reject", ok=False)

@@ -94,7 +94,30 @@ def snapshot(files):
     return result
 
 
+def worker_diagnostics(log, events):
+    with log.open(encoding="utf-8", errors="replace") as stream:
+        for entry in stream:
+            label, _, message = entry.partition(":")
+            if label.casefold() == "error" and message.strip():
+                yield message
+    with events.open(encoding="utf-8", errors="replace") as stream:
+        for entry in stream:
+            try:
+                event = json.loads(entry)
+            except ValueError:
+                continue  # An interrupted worker can leave a partial event.
+            if not isinstance(event, dict):
+                continue
+            if event.get("type") == "turn.failed":
+                event = event.get("error")
+            elif event.get("type") != "error":
+                continue
+            if isinstance(event, dict) and isinstance(event.get("message"), str):
+                yield event["message"]
+
+
 def worker(folder, prompt, review=False):
+    folder = folder.resolve()
     fields = {"status": {"enum": ["pass", "fix"] if review else ["ready", "blocked"]},
               "summary": {"type": "string"}, "evidence": {"type": "string"},
               "risks": {"type": "string"},
@@ -105,15 +128,33 @@ def worker(folder, prompt, review=False):
     schema.write_text(json.dumps({"type": "object", "properties": fields,
                                   "required": list(fields), "additionalProperties": False}))
     out = folder / f"{role}.json"
-    cmd = ["codex", "exec", "--ephemeral", "-m", MODEL, "--sandbox",
+    cmd = ["codex", "exec", "--ephemeral", "--json", "--color", "never", "-m", MODEL, "--sandbox",
            "read-only" if review else "workspace-write",
            "--output-schema", str(schema), "-o", str(out), "-"]
+    log = folder / f"{role}.log"
+    events = folder / f"{role}.events.jsonl"
+    (folder / f"{role}.prompt.txt").write_text(prompt, encoding="utf-8")
     print(role, folder, flush=True)
-    with (folder / f"{role}.log").open("w") as log:
-        sp.run(cmd, input=prompt, text=True, stdout=log, stderr=sp.STDOUT, check=True)
-    report = json.loads(out.read_text())
+    logs = f"Worker logs are {log} and {events}"
+    with events.open("w") as stdout, log.open("w") as stderr:
+        try:
+            result = sp.run(cmd, input=prompt, encoding="utf-8", stdout=stdout, stderr=stderr)
+        except OSError as err:
+            raise RuntimeError(f"Could not start the {role} worker. {err}\n{logs}") from err
+    diagnostic = ""
+    for message in worker_diagnostics(log, events):
+        diagnostic = line(message)
+        if "flagged for possible cybersecurity risk" in diagnostic.casefold():
+            raise RuntimeError(f"{role} worker paused after a Codex safety flag. "
+                               f"Inspect the attempt before resuming.\n{diagnostic[:500]}\n{logs}")
+    require(result.returncode == 0,
+            f"{role} worker exited with status {result.returncode}. {diagnostic[:500]}\n{logs}")
+    try:
+        report = json.loads(out.read_text())
+    except (OSError, ValueError) as err:
+        raise RuntimeError(f"Could not read worker report {out}. {err}\n{logs}") from err
     require(report["status"] in fields["status"]["enum"] and report["summary"].strip()
-            and report["evidence"].strip(), f"Incomplete report {out}")
+            and report["evidence"].strip(), f"Incomplete report {out}\n{logs}")
     return report
 
 
