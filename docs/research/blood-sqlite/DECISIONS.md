@@ -225,3 +225,53 @@ untouched. The budget bounds retry waits, not filesystem operations.
 Run `bash tools/blood-sqlite/checks/F4.sh` with F2 prerequisites. It races
 six processes on a new database, exercises lock expiry and injects ignored
 PRAGMAs with SQLite's authorizer before the threaded and Blood gates.
+
+## F5 • File access
+
+Pass literal paths to `Db.open_with`. Choose one `OpenOptions.mode`.
+
+| OpenMode | File and journal behavior |
+| --- | --- |
+| Create | Open read/write or create. Only this mode accepts `wal: true`. |
+| ExistingReadWrite | Open read/write without CREATE and preserve the journal mode. |
+| LiveReadOnly | Follow committed WAL frames. SQLite may use sidecars. |
+| Immutable | Read a self-contained, static file without locking or sidecars. |
+
+`open_edit` defaults to Create with WAL and `open_read` to LiveReadOnly.
+The disposable part mode stays private. SQLite can report a successful
+read/write open after falling back to read-only. Check the main file,
+`sqlite3_db_readonly` and the immutable parameter before and after session
+setup. Reading page one can reveal a newer write format even when the VFS
+granted write access. Close on mismatch and report wrapper error 1009.
+Keep SQLite's own failed-open and setup codes.
+
+With a read-only WAL, SQLite 3.53.3 returned zero from `sqlite3_db_readonly`
+but rejected the first insert with SQLITE_READONLY. While the connection
+is private, `db_sqlite.c` checks the WAL and shared-memory access flag used
+by `sqlite3WalBeginWriteTransaction`. This avoids taking a writer lock
+during open. Recheck this private field when updating the SQLite pin.
+
+SQLite defers rollback journal creation until the first write. On macOS
+and Linux, check write and search access to the resolved journal directory
+after verifying rollback mode. Use `lstat` to require an absent entry or
+a readable, writable regular journal. SQLite opens it with `O_NOFOLLOW`,
+so even a dangling symlink blocks creation. This avoids a test write.
+Permissions and directory entries can still change after open.
+
+Encode every path byte in the immutable URI. Other modes use ordinary
+filenames, prefixing a literal relative `file:` with `./`. Leave symlinks
+and `..` in order for SQLite's VFS. A file symlink hid an active WAL in
+the probe, returning 17 instead of the committed 19. Refuse immutable
+opens unless the WAL at SQLite's resolved path is absent. This check
+cannot guarantee stability. The caller must exclude changes through close.
+QFA still owns journal permissions, path validation and staging of the main
+file with its WAL for live reads of the private copy.
+
+Run `bash tools/blood-sqlite/checks/F5.sh` as an unprivileged user with
+the F3 prerequisites and the e2e Go modules. The native harness checks
+rollback permissions against SQLITE_READONLY_DIRECTORY and forces
+main-file, WAL and deferred read-only fallback. The preview test runs a
+freshly built Go CLI through a symlink to a database with a committed WAL
+change and checks the journal and WAL byte for byte.
+The Go tests also cover staging races and static market reads. S2 runs the
+Blood mode tests, including deletion between preview and writable open.

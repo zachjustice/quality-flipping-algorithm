@@ -583,22 +583,119 @@ test "journal replacements and market connections apply their own session" {
         defer std.test.TempDir.close(move t)?
         let path = "${std.test.TempDir.path(t)}/sessions.db"
         change_session(path)?
-        let journal = Db.open_with(path, OpenOptions { read_only: false, wal: true, synchronous: 2, foreign_keys: true, busy_ms: 5000 })?
+        let journal = Db.open_with(path, OpenOptions { mode: .Create, wal: true, synchronous: 2, foreign_keys: true, busy_ms: 5000 })?
         defer journal.close()?
         assert first_text(journal, "PRAGMA journal_mode")? == "wal"
         assert first_text(journal, "PRAGMA synchronous")? == "2"
         assert first_text(journal, "PRAGMA foreign_keys")? == "1"
         assert first_text(journal, "PRAGMA busy_timeout")? == "5000"
-        let market = Db.open_with("${std.test.TempDir.path(t)}/market.db", OpenOptions { read_only: false, wal: true, synchronous: 2, foreign_keys: false, busy_ms: 5000 })?
+        let market = Db.open_with("${std.test.TempDir.path(t)}/market.db", OpenOptions { mode: .Create, wal: true, synchronous: 2, foreign_keys: false, busy_ms: 5000 })?
         defer market.close()?
         assert first_text(market, "PRAGMA journal_mode")? == "wal"
         assert first_text(market, "PRAGMA synchronous")? == "2"
         assert first_text(market, "PRAGMA foreign_keys")? == "0"
-        let reader = Db.open_with(path, OpenOptions { read_only: true, wal: false, synchronous: 1, foreign_keys: false, busy_ms: 37 })?
+        let reader = Db.open_with(path, OpenOptions { mode: .LiveReadOnly, wal: false, synchronous: 1, foreign_keys: false, busy_ms: 37 })?
         defer reader.close()?
         assert first_text(reader, "PRAGMA query_only")? == "1"
         assert first_text(reader, "PRAGMA synchronous")? == "1"
         assert first_text(reader, "PRAGMA busy_timeout")? == "37"
+    }
+}
+
+priv fn unchanged(path: str, mode: OpenMode) -> Db needs { DbFlat } fails { DbError } {
+    Db.open_with(path, OpenOptions { mode, wal: false, synchronous: 2, foreign_keys: true, busy_ms: 5000 })?
+}
+
+priv fn seed_file(path: str, wal: bool) needs { DbFlat, std.sys.Fs } fails { DbError, std.sys.IoError } {
+    let db = Db.open_with(path, OpenOptions { mode: .Create, wal, synchronous: 2, foreign_keys: true, busy_ms: 5000 })?
+    defer db.close()?
+    db.exec("CREATE TABLE t(n); INSERT INTO t VALUES(1)")?
+    if wal { assert first_text(db, "PRAGMA journal_mode")? == "wal" }
+}
+
+priv fn edit_existing(path: str) needs { DbFlat, std.sys.Fs } fails { DbError, std.sys.IoError } {
+    let db = unchanged(path, .ExistingReadWrite)?
+    defer db.close()?
+    assert first_text(db, "PRAGMA journal_mode")? == "delete"
+    db.exec("INSERT INTO t VALUES(2)")?
+}
+
+test "existing writes preserve rollback journaling and never replace a missing file" {
+    provide { DbFlat, std.sys.Host } {
+        let t = std.test.TempDir.with_prefix("db")?
+        defer std.test.TempDir.close(move t)?
+        let path = "${std.test.TempDir.path(t)}/existing.db"
+        seed_file(path, false)?
+        edit_existing(path)?
+        let preview = unchanged(path, .LiveReadOnly)?
+        let rows = try { count_rows(preview, "t")? } catch { DbError { .. } => -1 }
+        preview.close()?
+        assert rows == 2
+        std.sys.Fs.remove(path)?
+        let missing = try { unchanged(path, .ExistingReadWrite)?.close()?; 0 } catch {
+            DbError { code, .. } => primary_code(code),
+            std.sys.IoError { .. } => 0,
+        }
+        assert missing == 14
+        assert present(path) == "no"
+    }
+}
+
+priv fn require_read_only(db: Db) needs { DbFlat } fails { DbError } {
+    assert first_text(db, "PRAGMA query_only")? == "1"
+    // A session flag alone would let the caller write after turning it off.
+    db.exec("PRAGMA query_only=OFF")?
+    let write = try { db.exec("INSERT INTO t VALUES(99)")?; 0 } catch {
+        DbError { code, .. } => primary_code(code)
+    }
+    assert write == 8
+}
+
+test "live read-only follows WAL commits even when opened before the writer" {
+    provide { DbFlat, std.sys.Host } {
+        let t = std.test.TempDir.with_prefix("db")?
+        defer std.test.TempDir.close(move t)?
+        let path = "${std.test.TempDir.path(t)}/live.db"
+        seed_file(path, true)?
+        assert present("$path-wal") == "no"
+        let reader = unchanged(path, .LiveReadOnly)?
+        defer reader.close()?
+        let writer = unchanged(path, .ExistingReadWrite)?
+        defer writer.close()?
+        assert first_text(writer, "PRAGMA journal_mode")? == "wal"
+        writer.exec("PRAGMA wal_autocheckpoint=0; BEGIN IMMEDIATE; INSERT INTO t VALUES(2)")?
+        assert count_rows(reader, "t")? == 1
+        writer.commit()?
+        assert present("$path-wal") == "yes"
+        assert count_rows(reader, "t")? == 2
+        require_read_only(reader)?
+    }
+}
+
+priv fn no_sidecars(path: str) needs { std.sys.Fs } {
+    assert present("$path-wal") == "no"
+    assert present("$path-shm") == "no"
+    assert present("$path-journal") == "no"
+}
+
+priv fn read_snapshot(path: str) needs { DbFlat, std.sys.Fs } fails { DbError, std.sys.IoError } {
+    let reader = unchanged(path, .Immutable)?
+    defer reader.close()?
+    assert count_rows(reader, "t")? == 1
+    require_read_only(reader)?
+    no_sidecars(path)
+}
+
+test "immutable reads of a closed WAL file create no sidecars" {
+    provide { DbFlat, std.sys.Host } {
+        let t = std.test.TempDir.with_prefix("db")?
+        defer std.test.TempDir.close(move t)?
+        let path = "${std.test.TempDir.path(t)}/market %00 #雪?immutable=0.db"
+        seed_file(path, true)?
+        assert present(path) == "yes"
+        no_sidecars(path)
+        read_snapshot(path)?
+        no_sidecars(path)
     }
 }
 

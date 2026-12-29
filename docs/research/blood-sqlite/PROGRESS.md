@@ -50,3 +50,11 @@ Checks — Reproduced both reported disposable-open bypasses before fixing them.
 Review — F4 passes independent read-only review. All previous findings are resolved. No blocking standards or specification issues remain.
 
 Risks — Verified on macOS arm64 only. Resuming a disposable part requires an exclusively owned build directory. The retry budget bounds contention waits, not filesystem latency. WAL conversion can persist if a subsequent session check fails.
+
+## F5 — Completed F5 with Create, ExistingReadWrite, LiveReadOnly and Immutable modes. Fixed the rollback journal symlink defect using lstat(). Both writable modes reject dangling symlinks and nonregular journals before returning a handle. Added regression coverage and updated the fork checksum. No Git writes.
+
+Checks — Reproduced both writable-mode failures before the fix. Independent SQLite control returned SQLITE_CANTOPEN on the first insert. F5.sh, F4.sh and F3.sh passed on macOS arm64, including 30/30 Blood tests, zero skips, reproducible offline builds, CLI preview and 2,000 ThreadSanitizer rounds. The F5 C harness passed on emulated Linux amd64 and under AddressSanitizer and UndefinedBehaviorSanitizer on macOS. Fork checksums, shell syntax and git diff HEAD --check passed. Logs are in .scratch/blood-sqlite/F5/nofollow.3EtseSK3.
+
+Review — F5 passes independent read-only review. All previous findings are resolved. No blocking standards or specification issues remain.
+
+Risks — Linux testing used emulation. Filesystem permissions and directory entries can change after open. WAL writability detection relies on a private SQLite field that requires rechecking when updating the engine pin. Immutable callers must guarantee snapshot stability through close. Production backend selection remains unchanged.

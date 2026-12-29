@@ -4,6 +4,7 @@
 // Distinct connections may run concurrently.
 // Codes: 0 is success; SQLite's own codes otherwise (100 = a row, 101 = done); bit 31 tags wrapper failures.
 #include <stdint.h>
+#include <errno.h>
 #include <time.h>
 #include <sys/stat.h>
 #include <stdio.h>
@@ -13,6 +14,8 @@
 #include "../../vendor/sqlite/sqlite3.h"
 #ifdef _WIN32
 #include "win.h"
+#else
+#include <unistd.h>
 #endif
 
 // SQLite returns nonnegative signed ints. Keep its extended result intact.
@@ -75,23 +78,47 @@ static char *cstring(const uint8_t *p, size_t n) {
   return s;
 }
 
-// SQLite's Win32 VFS uses the Win32 path limit unless the path itself carries the verbatim prefix.
-// The C helper adds it for long paths and turns `/` into `\`.
-static char *open_db_path(const char *p) {
+// The caller supplies a bounded, NUL-free filesystem path.
+static char *open_db_path(const uint8_t *path, size_t n, int immutable) {
 #ifdef _WIN32
+  // Add the verbatim prefix for long paths and turn `/` into `\`.
   wchar_t w[BSQ_PATH_MAX];
   char u8[BSQ_PATH_MAX * 4];
   char why[64];
+  char *p = cstring(path, n);
+  if (!p) return NULL;
   if (bsq_win_wide(p, w, BSQ_PATH_MAX, 1, why, sizeof why) &&
       bsq_from_wide(w, u8, sizeof u8)) {
-    size_t n = strlen(u8);
-    char *out = malloc(n + 1);
+    path = (const uint8_t *)u8;
+    n = strlen(u8);
+  }
+  free(p);
+#endif
+  if (!immutable) {
+    // Even if URI parsing is enabled globally, a relative "file:" is literal.
+    if (n < 5 || memcmp(path, "file:", 5)) return cstring(path, n);
+    char *out = malloc(n + 3);
     if (!out) return NULL;
-    memcpy(out, u8, n + 1);
+    memcpy(out, "./", 2);
+    memcpy(out + 2, path, n);
+    out[n + 2] = 0;
     return out;
   }
-#endif
-  return cstring((const uint8_t *)p, strlen(p));
+
+  // Encode every byte, including leading slashes, so only we can supply URI
+  // parameters or an authority. The VFS resolves symlinks before "..".
+  static const char hex[] = "0123456789ABCDEF";
+  char *uri = malloc(3 * n + sizeof("file:?immutable=1"));
+  if (!uri) return NULL;
+  memcpy(uri, "file:", 5);
+  char *q = uri + 5;
+  for (size_t i = 0; i < n; ++i) {
+    *q++ = '%';
+    *q++ = hex[path[i] >> 4];
+    *q++ = hex[path[i] & 15];
+  }
+  strcpy(q, "?immutable=1");
+  return uri;
 }
 
 uint32_t bsq_version(uint8_t *out, size_t cap) {
@@ -100,6 +127,13 @@ uint32_t bsq_version(uint8_t *out, size_t cap) {
 }
 
 #define BSQ_SESSION BSQ_WRAPPER(1009)
+
+// Private DbFlat mode numbers. Only the disposable helpers can select PART.
+enum { BSQ_CREATE = 0, BSQ_LIVE_RO = 1, BSQ_PART = 2, BSQ_EXISTING_RW = 3, BSQ_IMMUTABLE = 4 };
+
+static int read_only(uint32_t mode) {
+  return mode == BSQ_LIVE_RO || mode == BSQ_IMMUTABLE;
+}
 
 typedef struct {
   uint32_t mode, wal, sync, fk, busy_ms;
@@ -126,8 +160,31 @@ static uint32_t verify(sqlite3 *db, ErrorOut err, const char *sql, const char *e
   return 0;
 }
 
+#ifndef _WIN32
+// SQLite defers opening the rollback journal until the first write. Check
+// its resolved directory without creating a file or taking a writer lock.
+static uint32_t verify_rollback_access(sqlite3 *db, ErrorOut err) {
+  const char *journal = sqlite3_filename_journal(sqlite3_db_filename(db, "main"));
+  const char *slash = journal ? strrchr(journal, '/') : NULL;
+  if (!slash) return fail_code(err, BSQ_SESSION, "missing rollback journal path");
+  char *dir = cstring((const uint8_t *)journal, (size_t)(slash - journal) + 1);
+  if (!dir) return fail_code(err, BSQ_NO_MEMORY, "out of memory");
+  int denied = access(dir, W_OK | X_OK);
+  free(dir);
+  // SQLite uses O_NOFOLLOW. A dangling link also yields ENOENT from access().
+  struct stat st;
+  if (!denied) {
+    if (lstat(journal, &st)) denied = errno != ENOENT;
+    else denied = !S_ISREG(st.st_mode) || access(journal, R_OK | W_OK);
+  }
+  if (denied)
+    return fail_code(err, BSQ_SESSION, "cannot write rollback journal");
+  return 0;
+}
+#endif
+
 static uint32_t configure(sqlite3 *db, ErrorOut err, OpenOptions o) {
-  const char *journal = o.mode == 2 ? "off" : o.wal ? "wal" : NULL;
+  const char *journal = o.mode == BSQ_PART ? "off" : o.wal ? "wal" : NULL;
   uint32_t rc;
   Scalar original = {0};
   if (!journal) {
@@ -144,17 +201,23 @@ static uint32_t configure(sqlite3 *db, ErrorOut err, OpenOptions o) {
   snprintf(setup, sizeof setup,
            "PRAGMA synchronous=%u; PRAGMA foreign_keys=%u; PRAGMA query_only=%d;"
            "PRAGMA cache_size=-8192; SELECT count(*) FROM sqlite_master;",
-           o.sync, o.fk, o.mode == 1);
+           o.sync, o.fk, read_only(o.mode));
   int status = sqlite3_exec(db, setup, NULL, NULL, NULL);
   if (status != SQLITE_OK) return fail_db(err, db, status);
   rc = verify(db, err, "PRAGMA journal_mode", journal);
   if (rc) return rc;
+#ifndef _WIN32
+  if (!read_only(o.mode) && o.mode != BSQ_PART && strcmp(journal, "wal")) {
+    rc = verify_rollback_access(db, err);
+    if (rc) return rc;
+  }
+#endif
   const char *levels[] = {"0", "1", "2", "3"};
   rc = verify(db, err, "PRAGMA synchronous", levels[o.sync]);
   if (rc) return rc;
   rc = verify(db, err, "PRAGMA foreign_keys", o.fk ? "1" : "0");
   if (rc) return rc;
-  rc = verify(db, err, "PRAGMA query_only", o.mode == 1 ? "1" : "0");
+  rc = verify(db, err, "PRAGMA query_only", read_only(o.mode) ? "1" : "0");
   if (rc) return rc;
   rc = verify(db, err, "PRAGMA cache_size", "-8192");
   if (rc) return rc;
@@ -196,48 +259,66 @@ static uint32_t setup_session(sqlite3 *db, ErrorOut err, OpenOptions o) {
   }
 }
 
-// Mode 0 edits, 1 reads, 2 builds a disposable part file.
+// The WAL and its shared memory can be read-only independently of main.
+int bsq_main_wal_readonly(sqlite3 *db);
+
+// SQLite may silently downgrade a writable open, and special names such as
+// :memory: can bypass file access altogether.
+static uint32_t verify_access(sqlite3 *db, ErrorOut err, uint32_t mode) {
+  const char *file = sqlite3_db_filename(db, "main");
+  if (!file || !*file || sqlite3_db_readonly(db, "main") != read_only(mode) ||
+      (!read_only(mode) && bsq_main_wal_readonly(db)) ||
+      sqlite3_uri_boolean(file, "immutable", 0) != (mode == BSQ_IMMUTABLE))
+    return fail_code(err, BSQ_SESSION, "unexpected database file or access mode");
+
+  struct stat st;
+  if (mode == BSQ_IMMUTABLE) {
+    // A symlink can hide a WAL at the target. The caller must still guarantee
+    // a self-contained, stable file through close.
+    const char *wal = sqlite3_filename_wal(file);
+    if (!wal || !*wal || stat(wal, &st) == 0 || errno != ENOENT)
+      return fail_code(err, BSQ_SESSION, "cannot establish absence of snapshot WAL");
+  }
+  // NOFOLLOW rejects symlinks. A hard link can also alias a live database.
+  if (mode == BSQ_PART && (stat(file, &st) || !S_ISREG(st.st_mode) || st.st_nlink != 1))
+    return fail_code(err, BSQ_BAD_ARG, "expected unshared regular part file");
+  return 0;
+}
+
 uint64_t bsq_open_options(const uint8_t *path, size_t pn, uint32_t mode, uint32_t wal,
                           uint32_t sync, uint32_t fk, uint32_t busy_ms, uint8_t *error, size_t cap) {
   ErrorOut err = {error, cap};
-  if (!path || pn == 0 || pn > 4000 || memchr(path, 0, pn) || mode > 2) {
+  if (!path || pn == 0 || pn > 4000 || memchr(path, 0, pn) || mode > BSQ_IMMUTABLE) {
     fail_code(err, BSQ_BAD_ARG, "bad path or mode");
     return 0;
   }
-  if (mode == 2 && (pn <= 5 || memcmp(path + pn - 5, ".part", 5))) {
+  if (mode == BSQ_PART && (pn <= 5 || memcmp(path + pn - 5, ".part", 5))) {
     fail_code(err, BSQ_BAD_ARG, "expected disposable part path");
     return 0;
   }
-  if (wal > 1 || (wal && mode != 0) ||
-      sync > 3 || (sync == 0) != (mode == 2) || fk > 1 || busy_ms > INT_MAX) {
+  if (wal > 1 || (wal && mode != BSQ_CREATE) ||
+      sync > 3 || (sync == 0) != (mode == BSQ_PART) || fk > 1 || busy_ms > INT_MAX) {
     fail_code(err, BSQ_BAD_ARG, "bad session options");
     return 0;
   }
-  char *raw = cstring(path, pn);
-  if (!raw) { fail_code(err, BSQ_NO_MEMORY, "out of memory"); return 0; }
-  char *p = open_db_path(raw);
-  free(raw);
+  char *p = open_db_path(path, pn, mode == BSQ_IMMUTABLE);
   if (!p) { fail_code(err, BSQ_NO_MEMORY, "out of memory"); return 0; }
-  int flags = mode == 1 ? SQLITE_OPEN_READONLY : (SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE);
-  if (mode == 2) flags |= SQLITE_OPEN_NOFOLLOW;
+  int flags = read_only(mode) ? SQLITE_OPEN_READONLY : SQLITE_OPEN_READWRITE;
+  if (mode == BSQ_CREATE || mode == BSQ_PART) flags |= SQLITE_OPEN_CREATE;
+  if (mode == BSQ_IMMUTABLE) flags |= SQLITE_OPEN_URI;
+  if (mode == BSQ_PART) flags |= SQLITE_OPEN_NOFOLLOW;
   sqlite3 *db = NULL;
   int rc = sqlite3_open_v2(p, &db, flags | SQLITE_OPEN_FULLMUTEX | SQLITE_OPEN_EXRESCODE, NULL);
   free(p);
   if (rc != SQLITE_OK) { fail_db(err, db, rc); sqlite3_close(db); return 0; }
-  // NOFOLLOW rejects symlinks. A hard link can also alias a live database.
-  if (mode == 2) {
-    const char *file = sqlite3_db_filename(db, "main");
-    struct stat st;
-    if (!file || stat(file, &st) || !S_ISREG(st.st_mode) || st.st_nlink != 1) {
-      fail_code(err, BSQ_BAD_ARG, "expected unshared regular part file");
-      sqlite3_close(db);
-      return 0;
-    }
-  }
   OpenOptions options = {mode, wal, sync, fk, busy_ms};
   // A retried BUSY must never escape through a successful open's snapshot.
   uint8_t scratch[BSQ_ERROR_SIZE] = {0};
-  uint32_t failure = setup_session(db, (ErrorOut){scratch, sizeof scratch}, options);
+  ErrorOut pending = {scratch, sizeof scratch};
+  uint32_t failure = verify_access(db, pending, mode);
+  if (!failure) failure = setup_session(db, pending, options);
+  // Reading page one during setup can reveal an unsupported write format.
+  if (!failure) failure = verify_access(db, pending, mode);
   if (failure) {
     fail_code(err, failure, (const char *)scratch + sizeof(uint32_t));
     sqlite3_close_v2(db);
@@ -247,7 +328,8 @@ uint64_t bsq_open_options(const uint8_t *path, size_t pn, uint32_t mode, uint32_
 }
 
 uint64_t bsq_open(const uint8_t *path, size_t pn, uint32_t mode, uint8_t *error, size_t cap) {
-  return bsq_open_options(path, pn, mode, mode == 0, mode == 2 ? 0 : 2, mode != 2, 5000, error, cap);
+  return bsq_open_options(path, pn, mode, mode == BSQ_CREATE, mode == BSQ_PART ? 0 : 2,
+                          mode != BSQ_PART, 5000, error, cap);
 }
 
 uint32_t bsq_close(uint64_t h, uint8_t *error, size_t cap) {
@@ -479,8 +561,6 @@ static uint32_t copy_bytes(ErrorOut err, const char *from, const char *to) {
 }
 #else
 #include <fcntl.h>
-#include <errno.h>
-#include <unistd.h>
 #if defined(__APPLE__)
 #include <sys/clonefile.h>
 #endif

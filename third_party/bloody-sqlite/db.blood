@@ -61,9 +61,9 @@ extern service DbFlat {
 /// An open database. Ends with `Db.close` or, for a file made with `open_new`, `Db.finish`.
 pub linear struct Db {
     priv handle: u64
-    /// The name a finished new file gets. Empty for the other two kinds.
+    /// The name a finished new file gets. Empty for ordinary opens.
     priv path: str
-    /// The file beside a new one, `path.part`, until `finish`. Empty for the other two kinds.
+    /// The file beside a new one, `path.part`, until `finish`. Empty for ordinary opens.
     priv part: str
 }
 
@@ -93,7 +93,24 @@ priv fn column_vec(s: u64, c: u32) -> Vec<u8> needs { DbFlat } {
     big
 }
 
-/// Opens a file that exists already, or creates it, with the given C mode (0 read and write, 2 new).
+/// Only Create may create a missing file or request a change to WAL.
+/// Immutable requires a self-contained snapshot with no WAL that will stay
+/// unchanged until close. LiveReadOnly follows commits in the WAL.
+@derive(Copy)
+pub enum OpenMode { Create, ExistingReadWrite, LiveReadOnly, Immutable }
+
+// DbFlat reserves mode 2 for disposable parts, outside OpenOptions.
+priv const PART_MODE: u32 = 2
+
+priv fn mode_code(mode: OpenMode) -> u32 {
+    match mode {
+        .Create => 0,
+        .LiveReadOnly => 1,
+        .ExistingReadWrite => 3,
+        .Immutable => 4,
+    }
+}
+
 priv fn open_at(path: str, mode: u32) -> u64 needs { DbFlat } fails { DbError } {
     let err: [u8; 516] = [0; 516]
     let h = DbFlat.open(std.bytes.of_str(path), mode, mut err)
@@ -117,23 +134,24 @@ priv fn part_path(path: str) -> str fails { DbError } {
 pub fn Db.open_new(path: str) -> Db needs { DbFlat, std.sys.Fs } fails { DbError, std.sys.IoError } {
     let part = part_path(path)?
     if std.sys.Fs.exists(part)? { std.sys.Fs.remove(part)? }
-    let h = open_at(part, 2)?
+    let h = open_at(part, PART_MODE)?
     Db { handle: h, path: path.clone(), part }
 }
 
 /// A false wal leaves the current journal mode unchanged. Synchronous uses
 /// SQLite levels 1 (NORMAL), 2 (FULL) or 3 (EXTRA). Only part files use OFF.
 pub struct OpenOptions {
-    read_only: bool
+    mode: OpenMode
     wal: bool
     synchronous: u32
     foreign_keys: bool
     busy_ms: u32
 }
 
+/// Pass a literal filesystem path. The mode determines SQLite's access flags.
 pub fn Db.open_with(path: str, options: OpenOptions) -> Db needs { DbFlat } fails { DbError } {
     let err: [u8; 516] = [0; 516]
-    let mode: u32 = if options.read_only { 1 } else { 0 }
+    let mode = mode_code(options.mode)
     let wal: u32 = if options.wal { 1 } else { 0 }
     let fk: u32 = if options.foreign_keys { 1 } else { 0 }
     let h = DbFlat.open_options(std.bytes.of_str(path), mode, wal, options.synchronous, fk, options.busy_ms, mut err)
@@ -141,14 +159,14 @@ pub fn Db.open_with(path: str, options: OpenOptions) -> Db needs { DbFlat } fail
     Db { handle: h, path: "", part: "" }
 }
 
-/// A file for reading and writing, in write-ahead log mode. Several connections may read while one writes.
+/// Open or create a writable file in write-ahead log mode.
 pub fn Db.open_edit(path: str) -> Db needs { DbFlat } fails { DbError } {
-    Db { handle: open_at(path, 0)?, path: "", part: "" }
+    Db { handle: open_at(path, mode_code(.Create))?, path: "", part: "" }
 }
 
 /// A file for reading only. The file must exist. It shows the last finished state while a writer works.
 pub fn Db.open_read(path: str) -> Db needs { DbFlat } fails { DbError } {
-    Db { handle: open_at(path, 1)?, path: "", part: "" }
+    Db { handle: open_at(path, mode_code(.LiveReadOnly))?, path: "", part: "" }
 }
 
 /// The connection's handle, for C functions that take a raw connection.
@@ -158,7 +176,7 @@ pub fn Db.handle_of(db: Db) -> u64 { db.handle }
 /// (no journal, as `open_new`). `finish` ends it as it does a new file; `close_keep` closes it and keeps the part.
 pub fn Db.reopen_new(path: str) -> Db needs { DbFlat } fails { DbError } {
     let part = part_path(path)?
-    Db { handle: open_at(part, 2)?, path: path.clone(), part }
+    Db { handle: open_at(part, PART_MODE)?, path: path.clone(), part }
 }
 
 /// Closes a file made with `open_new` or `reopen_new` without removing its part, so that the next process can add to it.
@@ -311,7 +329,7 @@ pub fn Db.open_part_copy(path: str, force_copy: bool) -> Db needs { DbFlat, std.
     let part = part_path(path)?
     if std.sys.Fs.exists(part)? { std.sys.Fs.remove(part)? }
     let _ = copy_file(path, part, force_copy)?
-    let h = open_at(part, 2)?
+    let h = open_at(part, PART_MODE)?
     Db { handle: h, path: path.clone(), part }
 }
 
@@ -373,10 +391,10 @@ priv fn verdict_of(part: str) -> (u32, str) needs { DbFlat } {
     // A read-only connection does not load CHECK constraints into the schema, so quick_check would miss them. The
     // first read-only open still reports a missing or unreadable part with the same error as before.
     let err: [u8; 516] = [0; 516]
-    let probe = DbFlat.open(std.bytes.of_str(part), 1, mut err)
+    let probe = DbFlat.open(std.bytes.of_str(part), mode_code(.LiveReadOnly), mut err)
     if probe == 0 { return (DbFlat.error_code(err), error_text(err)) }
     let _ = DbFlat.close(probe, mut err)
-    let h = DbFlat.open(std.bytes.of_str(part), 2, mut err)
+    let h = DbFlat.open(std.bytes.of_str(part), PART_MODE, mut err)
     if h == 0 { return (DbFlat.error_code(err), error_text(err)) }
     let _ = DbFlat.exec(h, std.bytes.of_str("PRAGMA query_only=ON"), mut err)
     let v = verdict(h)
