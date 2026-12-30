@@ -16,7 +16,8 @@ WORK = Path(".scratch/blood-sqlite")
 TOOLS = Path("tools/blood-sqlite")
 PROGRESS = DOC / "PROGRESS.md"
 BRANCH = "feature/blood-sqlite"
-MODEL = "gpt-6.3-astra"
+CLAUDE_REFUSAL = "Claude refused the request"
+MODELS = {"codex": "gpt-6.3-astra", "claude": "claude-opus-5-6"}
 
 
 def require(ok, message):
@@ -110,13 +111,63 @@ def worker_diagnostics(log, events):
                 continue
             if event.get("type") == "turn.failed":
                 event = event.get("error")
+            elif event.get("type") == "result" and event.get("is_error"):
+                detail = event.get("result") or event.get("errors") or event.get("subtype")
+                event = {"message": str(detail)}
+            elif event.get("subtype") == "model_refusal_no_fallback":
+                event = {"message": CLAUDE_REFUSAL}
             elif event.get("type") != "error":
                 continue
             if isinstance(event, dict) and isinstance(event.get("message"), str):
                 yield event["message"]
 
 
-def worker(folder, prompt, review=False):
+def codex_command(schema, out, review):
+    return ["codex", "exec", "--ephemeral", "--json", "--color", "never", "-m", MODELS["codex"],
+            "--sandbox", "read-only" if review else "workspace-write",
+            "--output-schema", str(schema), "-o", str(out), "-"]
+
+
+def claude_command(schema, review):
+    # Settings files are ignored, so personal hooks and allow rules cannot widen access.
+    # data/ holds the operator's real databases. Gates run in the controller, unsandboxed.
+    root = Path.cwd().resolve()
+    data = str(root / "data")
+    settings = {
+        "permissions": {
+            "allow": ["Bash"] + ([] if review else [f"Edit(/{root}/**)"]),
+            "deny": [f"Edit(/{root}/.git/**)", f"Edit(/{data}/**)", f"Read(/{data}/**)"]},
+        "sandbox": {
+            "enabled": True, "failIfUnavailable": True, "allowUnsandboxedCommands": False,
+            "filesystem": {
+                # macOS mktemp ignores TMPDIR and uses the per-user directory.
+                "allowWrite": [str(Path(tempfile.gettempdir()).resolve())],
+                "denyWrite": [str(root)] if review else [str(root / ".git"), data],
+                "denyRead": [data]},
+            "network": {"strictAllowlist": True, "allowLocalBinding": True}}}
+    return ["claude", "-p", "--restricted", "--strict-mcp-config", "--no-session-persistence",
+            "--model", MODELS["claude"], "--effort", "high",
+            "--tools", "Bash,Read" if review else "Bash,Read,Edit,Write",
+            "--permission-mode", "dontAsk", "--permission-prompts", "none",
+            "--settings", json.dumps(settings), "--json-schema", schema.read_text(),
+            "--output-format", "stream-json", "--verbose"]
+
+
+def save_claude_report(events, out):
+    report = None
+    with events.open(encoding="utf-8", errors="replace") as stream:
+        for entry in stream:
+            try:
+                event = json.loads(entry)
+            except ValueError:
+                continue
+            if isinstance(event, dict) and event.get("type") == "result":
+                report = event.get("structured_output") or report
+    if report:
+        out.write_text(json.dumps(report))
+
+
+def worker(backend, folder, prompt, review=False):
     folder = folder.resolve()
     fields = {"status": {"enum": ["pass", "fix"] if review else ["ready", "blocked"]},
               "summary": {"type": "string"}, "evidence": {"type": "string"},
@@ -128,9 +179,8 @@ def worker(folder, prompt, review=False):
     schema.write_text(json.dumps({"type": "object", "properties": fields,
                                   "required": list(fields), "additionalProperties": False}))
     out = folder / f"{role}.json"
-    cmd = ["codex", "exec", "--ephemeral", "--json", "--color", "never", "-m", MODEL, "--sandbox",
-           "read-only" if review else "workspace-write",
-           "--output-schema", str(schema), "-o", str(out), "-"]
+    cmd = (claude_command(schema, review) if backend == "claude"
+           else codex_command(schema, out, review))
     log = folder / f"{role}.log"
     events = folder / f"{role}.events.jsonl"
     (folder / f"{role}.prompt.txt").write_text(prompt, encoding="utf-8")
@@ -138,17 +188,21 @@ def worker(folder, prompt, review=False):
     logs = f"Worker logs are {log} and {events}"
     with events.open("w") as stdout, log.open("w") as stderr:
         try:
-            result = sp.run(cmd, input=prompt, encoding="utf-8", stdout=stdout, stderr=stderr)
+            result = sp.run(cmd, input=prompt, encoding="utf-8", stdout=stdout, stderr=stderr,
+                            env={"BASH_MAX_TIMEOUT_MS": "3600000", **os.environ})
         except OSError as err:
             raise RuntimeError(f"Could not start the {role} worker. {err}\n{logs}") from err
     diagnostic = ""
     for message in worker_diagnostics(log, events):
         diagnostic = line(message)
-        if "flagged for possible cybersecurity risk" in diagnostic.casefold():
-            raise RuntimeError(f"{role} worker paused after a Codex safety flag. "
+        if (CLAUDE_REFUSAL in diagnostic
+                or "flagged for possible cybersecurity risk" in diagnostic.casefold()):
+            raise RuntimeError(f"{role} worker paused after a {backend.title()} safety flag. "
                                f"Inspect the attempt before resuming.\n{diagnostic[:500]}\n{logs}")
     require(result.returncode == 0,
             f"{role} worker exited with status {result.returncode}. {diagnostic[:500]}\n{logs}")
+    if backend == "claude":
+        save_claude_report(events, out)
     try:
         report = json.loads(out.read_text())
     except (OSError, ValueError) as err:
@@ -189,10 +243,10 @@ def record(head, key, report, review):
     require(not changes(), "Unexpected changes after commit")
 
 
-def attempt(rows, key, head, folder, feedback):
+def attempt(backend, rows, key, head, folder, feedback):
     prompt = (f"Read {DOC}/AGENTS.md and its references. Work only on {key}. "
               f"{rows[key][1]}\nCheck actual files and previous attempts in {folder.parent}. ")
-    report = worker(folder, prompt + "Implement, test and report. No git writes. "
+    report = worker(backend, folder, prompt + "Implement, test and report. No git writes. "
                     + "Previous feedback follows.\n" + feedback)
     guard(head)
     if report["status"] == "blocked":
@@ -202,7 +256,7 @@ def attempt(rows, key, head, folder, feedback):
     except RuntimeError as err:
         return "fix", str(err)
     reviewed = snapshot(report["files"])
-    review = worker(folder, prompt + "Independent read-only review. Inspect git diff HEAD "
+    review = worker(backend, folder, prompt + "Independent read-only review. Inspect git diff HEAD "
                     "and all new files. Give pass or fix. Treat the report as evidence to verify.\n"
                     + json.dumps(report), review=True)
     if review["status"] == "fix":
@@ -241,7 +295,7 @@ def drive(args, rows, done):
             temp = active.with_suffix(".tmp")
             temp.write_text(json.dumps(state))
             temp.replace(active)
-            status, feedback = attempt(rows, key, head, folder, feedback)
+            status, feedback = attempt(args.worker, rows, key, head, folder, feedback)
             if status == "done":
                 done.add(key)
                 break
@@ -269,6 +323,8 @@ def main():
         mode.add_argument("--" + flag, action="store_true")
     parser.add_argument("--resume", action="store_true")
     parser.add_argument("--attempts", type=int, default=3)
+    parser.add_argument("--worker", choices=MODELS, default="codex",
+                        help="agent that implements and reviews each task (default: %(default)s)")
     args = parser.parse_args()
     require(args.attempts > 0, "Need positive attempts")
     rows = tasks()
@@ -288,13 +344,15 @@ def main():
             verify(rows, "END")
             require(len(done) == len(rows), "Incomplete reviewed backlog")
         elif args.check:
-            for name in ("git", "go", "cc", "curl", "tar", "shasum", "codex"):
+            for name in ("git", "go", "cc", "curl", "tar", "shasum", args.worker):
                 require(shutil.which(name), f"Missing {name}")
-            sp.run(["codex", "login", "status"], check=True)
+            login = {"codex": ["codex", "login", "status"], "claude": ["claude", "auth", "status"]}
+            sp.run(login[args.worker], check=True, stdout=sp.DEVNULL)
             sp.run(["bash", str(DOC / "spike.sh")], check=True)
             guard(git("rev-parse", "HEAD"))
             require(not changes(), "Commit the setup before starting")
         else:
+            print(f"Workers use {args.worker} ({MODELS[args.worker]})", flush=True)
             drive(args, rows, done)
 
 

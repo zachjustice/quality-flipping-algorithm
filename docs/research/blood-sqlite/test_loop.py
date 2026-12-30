@@ -12,7 +12,13 @@ from loop import BRANCH, DOC, WORK, PROGRESS, TOOLS, tasks, select
 FAKE = '''#!/usr/bin/env python3
 import json, os, pathlib, sys
 prompt = sys.stdin.read()
-role = sys.argv[sys.argv.index("--sandbox")+1]
+claude = pathlib.Path(sys.argv[0]).name == "claude"
+if claude:
+    rules = json.loads(sys.argv[sys.argv.index("--settings")+1])
+    root = str(pathlib.Path.cwd().resolve())
+    role = "read-only" if root in rules["sandbox"]["filesystem"]["denyWrite"] else "workspace-write"
+else:
+    role = sys.argv[sys.argv.index("--sandbox")+1]
 key = prompt.split("Work only on ")[1].split(".")[0]
 case = os.environ.get("CASE")
 check = pathlib.Path("tools/blood-sqlite/checks", key+".sh")
@@ -20,6 +26,9 @@ if "--json" in sys.argv:
     print(json.dumps(dict(type="thread.started", thread_id=f"{key}-{role}")))
 files = []
 if role == "read-only":
+    if case == "safety" and claude:
+        print(json.dumps(dict(type="system", subtype="model_refusal_no_fallback")))
+        sys.exit(1)
     if case == "safety":
         print(json.dumps(dict(type="turn.failed", error=dict(
             message="This content was flagged for possible cybersecurity risk."))))
@@ -38,8 +47,16 @@ else:
     if case == "interrupt":
         print("ERROR: Worker transport closed.", file=sys.stderr)
         sys.exit(7)
-pathlib.Path(sys.argv[sys.argv.index("-o")+1]).write_text(json.dumps(
-    dict(status=status, summary="summary", evidence="test", risks="", files=files)))
+    if case == "limit":
+        print(json.dumps(dict(type="result", is_error=True, result="Usage limit reached.")))
+        sys.exit(1)
+report = dict(status=status, summary=pathlib.Path(sys.argv[0]).name, evidence="test", risks="", files=files)
+if claude:
+    if case != "unstructured":
+        print(json.dumps(dict(type="result", is_error=False, structured_output=report)))
+    print(json.dumps(dict(type="result", is_error=False, result="Background task finished.")))
+else:
+    pathlib.Path(sys.argv[sys.argv.index("-o")+1]).write_text(json.dumps(report))
 '''
 
 
@@ -53,9 +70,10 @@ class Controller(unittest.TestCase):
             shutil.copy(Path(__file__).parent / name, self.root / DOC)
         (self.root / PROGRESS).write_text("# Verified work\n")
         (self.root / ".gitignore").write_text(".scratch/\n")
-        fake = self.root / "codex"
-        fake.write_text(FAKE)
-        fake.chmod(0o755)
+        for name in ("codex", "claude"):
+            fake = self.root / name
+            fake.write_text(FAKE)
+            fake.chmod(0o755)
         self.git("init", "-b", BRANCH)
         self.git("config", "user.name", "Test")
         self.git("config", "user.email", "test@example.invalid")
@@ -119,6 +137,25 @@ class Controller(unittest.TestCase):
             with (folder / f"{role}.events.jsonl").open() as stream:
                 self.assertEqual(json.loads(next(stream))["thread_id"], f"S1-{sandbox}")
             self.assertIn("Work only on S1.", (folder / f"{role}.prompt.txt").read_text())
+        self.assertEqual(self.git("rev-list", "--count", "HEAD"), "1")
+
+    def test_worker_flag_selects_backend(self):
+        self.invoke("", "--worker", "claude")
+        self.invoke()
+        progress = (self.root / PROGRESS).read_text()
+        self.assertIn("## S1 — claude", progress)
+        self.assertIn("Review — claude", progress)
+        self.assertIn("## S2 — codex", progress)
+
+    def test_claude_failures_keep_checkpoint(self):
+        for case, message in (("limit", "Usage limit reached."),
+                              ("unstructured", "Could not read worker report"),
+                              ("safety", "paused after a Claude safety flag")):
+            proc = self.invoke(case, "--resume", "--worker", "claude", ok=False, attempts=3)
+            self.assertIn(message, proc.stderr)
+            self.assertTrue((self.root / WORK / "active.json").exists())
+        # Each stop ends the run instead of spending its remaining attempts.
+        self.assertEqual(len(list((self.root / WORK / "S1").glob("attempt-*"))), 3)
         self.assertEqual(self.git("rev-list", "--count", "HEAD"), "1")
 
     def test_no_commit_on_rejection_or_failure(self):
