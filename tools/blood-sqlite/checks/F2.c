@@ -62,7 +62,7 @@ static void *worker(void *arg) {
         snprintf(sql, sizeof sql, "SELECT %d", id * rounds + i);
         uint64_t s = bsq_prepare(db, BYTES(sql), OUT(ok));
         REQUIRE(s && bsq_step(s, OUT(ok)) == SQLITE_ROW);
-        REQUIRE(bsq_column_i64(s, 0) == id * rounds + i);
+        REQUIRE(bsq_column_i64(s, 0, OUT(ok)) == id * rounds + i);
         REQUIRE(bsq_step(s, OUT(ok)) == SQLITE_DONE);
         REQUIRE(!bsq_finalize(s, OUT(ok)));
 

@@ -643,28 +643,80 @@ uint32_t bsq_close(uint64_t h, uint8_t *error, size_t cap) {
   return rc == SQLITE_OK ? 0 : fail_db(err, NULL, rc);
 }
 
+// The tokenizer needs a terminator beyond the caller's bounded slice.
+// Reject NUL before compiling even a prefix of a script.
+static uint32_t copy_sql(ErrorOut err, const uint8_t *sql, size_t n, char **out) {
+  if (n > INT_MAX || (n && (!sql || memchr(sql, 0, n))))
+    return fail_code(err, BSQ_BAD_ARG, "invalid SQL text");
+  *out = cstring(sql, n);
+  return *out ? 0 : fail_code(err, BSQ_NO_MEMORY, "out of memory");
+}
+
 // Runs every statement of the text. No rows are returned.
 uint32_t bsq_exec(uint64_t h, const uint8_t *sql, size_t n, uint8_t *error, size_t cap) {
   ErrorOut err = {error, cap};
   sqlite3 *db = (sqlite3 *)(uintptr_t)h;
   LOCK_DB(db);
-  char *s = cstring(sql, n);
-  if (!s) return fail_code(err, BSQ_NO_MEMORY, "out of memory");
+  char *s;
+  uint32_t failure = copy_sql(err, sql, n, &s);
+  if (failure) return failure;
   int rc = sqlite3_exec(db, s, NULL, NULL, NULL);
   free(s);
   return rc == SQLITE_OK ? 0 : fail_db(err, db, rc);
+}
+
+static sqlite3_stmt *prepare_one(ErrorOut err, sqlite3 *db, const uint8_t *sql, size_t n) {
+  char *text;
+  if (copy_sql(err, sql, n, &text)) return NULL;
+  sqlite3_stmt *st = NULL;
+  const char *tail;
+  if (!bsq_pragma_has_tail(text)) {
+    int rc = sqlite3_prepare_v3(db, text, -1, SQLITE_PREPARE_PERSISTENT, &st, &tail);
+    if (rc != SQLITE_OK) fail_db(err, db, rc);
+    else if (!st) fail_code(err, BSQ_NO_STATEMENT, "the text holds no statement");
+    else if (bsq_first_token(tail)) {
+      sqlite3_finalize(st);
+      st = NULL;
+      fail_code(err, BSQ_BAD_ARG, "expected one statement");
+    }
+  } else {
+    fail_code(err, BSQ_BAD_ARG, "expected one statement");
+  }
+  free(text);
+  return st;
+}
+
+// SQLite represents an omitted argument as NULL and automatically resets
+// completed VMs. Require explicit bindings and reset at the bridge boundary.
+typedef enum { ST_READY, ST_ROW, ST_FINISHED } StatementPhase;
+typedef struct {
+  sqlite3_stmt *vm;
+  StatementPhase phase;
+  uint32_t slots, missing;
+  uint8_t bound[];
+} Statement;
+
+static Statement *statement(uint64_t handle) { return (Statement *)(uintptr_t)handle; }
+
+static uint64_t own_statement(sqlite3_stmt *vm, ErrorOut err) {
+  uint32_t slots = sqlite3_bind_parameter_count(vm);
+  Statement *s = calloc(1, sizeof *s + slots);
+  if (!s) {
+    sqlite3_finalize(vm);
+    fail_code(err, BSQ_NO_MEMORY, "cannot allocate statement");
+    return 0;
+  }
+  s->vm = vm;
+  s->slots = s->missing = slots;
+  return (uint64_t)(uintptr_t)s;
 }
 
 uint64_t bsq_prepare(uint64_t h, const uint8_t *sql, size_t n, uint8_t *error, size_t cap) {
   ErrorOut err = {error, cap};
   sqlite3 *db = (sqlite3 *)(uintptr_t)h;
   LOCK_DB(db);
-  if (n > INT_MAX) { fail_code(err, BSQ_BAD_ARG, "statement too long"); return 0; }
-  sqlite3_stmt *st = NULL;
-  int rc = sqlite3_prepare_v3(db, (const char *)sql, (int)n, SQLITE_PREPARE_PERSISTENT, &st, NULL);
-  if (rc != SQLITE_OK) { fail_db(err, db, rc); return 0; }
-  if (!st) { fail_code(err, BSQ_NO_STATEMENT, "the text holds no statement"); return 0; }
-  return (uint64_t)(uintptr_t)st;
+  sqlite3_stmt *st = prepare_one(err, db, sql, n);
+  return st ? own_statement(st, err) : 0;
 }
 
 // Rows changed by the last INSERT, UPDATE or DELETE on this connection; a SELECT leaves the count alone.
@@ -674,34 +726,72 @@ uint64_t bsq_changes(uint64_t h) { return (uint64_t)sqlite3_changes64((sqlite3 *
 int64_t bsq_last_rowid(uint64_t h) { return (int64_t)sqlite3_last_insert_rowid((sqlite3 *)(uintptr_t)h); }
 
 // Releases the statement. Its last error, if any, is returned.
-uint32_t bsq_finalize(uint64_t s, uint8_t *error, size_t cap) {
+uint32_t bsq_finalize(uint64_t handle, uint8_t *error, size_t cap) {
   ErrorOut err = {error, cap};
-  sqlite3_stmt *st = (sqlite3_stmt *)(uintptr_t)s;
+  Statement *s = statement(handle);
   // close_v2 can leave a zombie whose mutex is destroyed by finalize.
   // Collect the statement diagnostic while its parent is still alive.
-  int prior = sqlite3_reset(st);
-  if (prior != SQLITE_OK) fail_db(err, sqlite3_db_handle(st), prior);
-  int rc = sqlite3_finalize(st);
+  int prior = sqlite3_reset(s->vm);
+  if (prior != SQLITE_OK) fail_db(err, sqlite3_db_handle(s->vm), prior);
+  int rc = sqlite3_finalize(s->vm);
+  free(s);
   if (prior != SQLITE_OK) return prior;
   return rc == SQLITE_OK ? 0 : fail_db(err, NULL, rc);
 }
 
-uint32_t bsq_reset(uint64_t s, uint8_t *error, size_t cap) {
+// The highest slot number, which counts gaps before numbered parameters.
+uint32_t bsq_parameter_count(uint64_t handle) { return statement(handle)->slots; }
+
+static uint32_t clear_bindings(Statement *s, ErrorOut err) {
+  s->missing = s->slots;
+  memset(s->bound, 0, s->slots);
+  int rc = sqlite3_clear_bindings(s->vm);
+  return rc ? fail_db(err, sqlite3_db_handle(s->vm), rc) : 0;
+}
+
+uint32_t bsq_clear_bindings(uint64_t handle, uint8_t *error, size_t cap) {
   ErrorOut err = {error, cap};
-  sqlite3_stmt *st = (sqlite3_stmt *)(uintptr_t)s;
-  LOCK_DB(sqlite3_db_handle(st));
-  int rc = sqlite3_reset(st);
-  return rc == SQLITE_OK ? 0 : fail_db(err, sqlite3_db_handle(st), rc);
+  Statement *s = statement(handle);
+  LOCK_DB(sqlite3_db_handle(s->vm));
+  if (s->phase != ST_READY) return fail_code(err, BSQ_BAD_ARG, "reset before clearing bindings");
+  return clear_bindings(s, err);
+}
+
+// Bindings go even when this reports the previous step's error.
+uint32_t bsq_reset(uint64_t handle, uint8_t *error, size_t cap) {
+  ErrorOut err = {error, cap};
+  Statement *s = statement(handle);
+  sqlite3 *db = sqlite3_db_handle(s->vm);
+  LOCK_DB(db);
+  int rc = sqlite3_reset(s->vm);
+  if (rc) fail_db(err, db, rc);
+  s->phase = ST_READY;
+  uint32_t cleared = clear_bindings(s, rc ? (ErrorOut){0} : err);
+  return rc ? (uint32_t)rc : cleared;
+}
+
+static uint32_t check_step(Statement *s, ErrorOut err) {
+  if (s->phase == ST_FINISHED) return fail_code(err, BSQ_BAD_ARG, "reset before stepping again");
+  if (s->missing) return fail_code(err, BSQ_BAD_SHAPE, "missing statement argument");
+  return 0;
+}
+
+static uint32_t step_result(Statement *s, uint32_t rc) {
+  s->phase = rc == SQLITE_ROW ? ST_ROW : ST_FINISHED;
+  return rc;
 }
 
 // 100 when there is a row, 101 when the statement is done, otherwise an error code.
-uint32_t bsq_step(uint64_t s, uint8_t *error, size_t cap) {
+uint32_t bsq_step(uint64_t handle, uint8_t *error, size_t cap) {
   ErrorOut err = {error, cap};
-  sqlite3_stmt *st = (sqlite3_stmt *)(uintptr_t)s;
-  LOCK_DB(sqlite3_db_handle(st));
-  int rc = sqlite3_step(st);
-  if (rc == SQLITE_ROW || rc == SQLITE_DONE) return (uint32_t)rc;
-  return fail_db(err, sqlite3_db_handle(st), rc);
+  Statement *s = statement(handle);
+  sqlite3 *db = sqlite3_db_handle(s->vm);
+  LOCK_DB(db);
+  uint32_t failure = check_step(s, err);
+  if (failure) return failure;
+  int rc = sqlite3_step(s->vm);
+  if (rc != SQLITE_ROW && rc != SQLITE_DONE) fail_db(err, db, rc);
+  return step_result(s, rc);
 }
 
 static int wait_busy(void *arg, int count) {
@@ -793,12 +883,17 @@ uint32_t bsq_step_request(uint64_t id, uint64_t handle, uint8_t *error, size_t c
   Request *r;
   uint32_t failure = pin(id, err, &r);
   if (failure) return failure;
-  sqlite3_stmt *st = (sqlite3_stmt *)(uintptr_t)handle;
-  sqlite3 *db = sqlite3_db_handle(st);
+  Statement *stmt = statement(handle);
+  sqlite3 *db = sqlite3_db_handle(stmt->vm);
   LOCK_DB(db);
+  failure = check_step(stmt, err);
+  if (failure) {
+    unpin(r);
+    return failure;
+  }
   Scope s;
   attach(&s, r, db);
-  return finish_request(&s, err, step_request(&s, st));
+  return step_result(stmt, finish_request(&s, err, step_request(&s, stmt->vm)));
 }
 
 uint64_t bsq_prepare_request(uint64_t id, uint64_t h, const uint8_t *sql, size_t n,
@@ -823,13 +918,13 @@ uint64_t bsq_prepare_request(uint64_t id, uint64_t h, const uint8_t *sql, size_t
   } else {
     uint32_t reason = stopped(r);
     if (reason) {
-      sqlite3_finalize((sqlite3_stmt *)(uintptr_t)st);
+      bsq_finalize(st, NULL, 0);
       st = 0;
       stop_error(err, reason);
     }
   }
   // Restore now so abandoning the statement needs no special cleanup.
-  detach(&s, 0, (sqlite3_stmt *)(uintptr_t)st);
+  detach(&s, 0, st ? statement(st)->vm : NULL);
   return st;
 }
 
@@ -838,14 +933,14 @@ uint64_t bsq_prepare_request(uint64_t id, uint64_t h, const uint8_t *sql, size_t
 uint32_t bsq_exec_request(uint64_t id, uint64_t h, const uint8_t *sql, size_t n,
                           uint8_t *error, size_t cap) {
   ErrorOut err = {error, cap};
-  if (n > INT_MAX) return fail_code(err, BSQ_BAD_ARG, "script too long");
   Request *r;
   uint32_t failure = pin_live(id, err, &r);
   if (failure) return failure;
-  char *script = cstring(sql, n);
-  if (!script) {
+  char *script;
+  failure = copy_sql(err, sql, n, &script);
+  if (failure) {
     unpin(r);
-    return fail_code(err, BSQ_NO_MEMORY, "out of memory");
+    return failure;
   }
   sqlite3 *db = (sqlite3 *)(uintptr_t)h;
   LOCK_DB(db);
@@ -878,79 +973,144 @@ uint32_t bsq_exec_request(uint64_t id, uint64_t h, const uint8_t *sql, size_t n,
   return finish_request(&s, err, rc);
 }
 
-// Parameters are numbered from 1, as in SQLite.
-uint32_t bsq_bind_null(uint64_t s, uint32_t i, uint8_t *error, size_t cap) {
-  ErrorOut err = {error, cap};
-  sqlite3_stmt *st = (sqlite3_stmt *)(uintptr_t)s;
-  LOCK_DB(sqlite3_db_handle(st));
-  int rc = sqlite3_bind_null(st, (int)i);
-  return rc == SQLITE_OK ? 0 : fail_db(err, sqlite3_db_handle(st), rc);
+// Invalidate the slot before rebinding it so a failed replacement cannot
+// leave a stale argument eligible for execution.
+static uint32_t begin_bind(Statement *s, uint32_t i, ErrorOut err) {
+  if (s->phase != ST_READY) return fail_code(err, BSQ_BAD_ARG, "reset before binding");
+  if (!i || i > s->slots) return fail_code(err, SQLITE_RANGE, sqlite3_errstr(SQLITE_RANGE));
+  if (s->bound[i - 1]) {
+    s->bound[i - 1] = 0;
+    ++s->missing;
+  }
+  return 0;
 }
 
-uint32_t bsq_bind_i64(uint64_t s, uint32_t i, int64_t v, uint8_t *error, size_t cap) {
-  ErrorOut err = {error, cap};
-  sqlite3_stmt *st = (sqlite3_stmt *)(uintptr_t)s;
-  LOCK_DB(sqlite3_db_handle(st));
-  int rc = sqlite3_bind_int64(st, (int)i, (sqlite3_int64)v);
-  return rc == SQLITE_OK ? 0 : fail_db(err, sqlite3_db_handle(st), rc);
+static uint32_t end_bind(Statement *s, uint32_t i, ErrorOut err, int rc) {
+  if (rc) return fail_db(err, sqlite3_db_handle(s->vm), rc);
+  s->bound[i - 1] = 1;
+  --s->missing;
+  return 0;
 }
 
-// SQLite stores a NaN as NULL and keeps the other double values bit for bit.
-uint32_t bsq_bind_f64(uint64_t s, uint32_t i, double v, uint8_t *error, size_t cap) {
+uint32_t bsq_bind_null(uint64_t handle, uint32_t i, uint8_t *error, size_t cap) {
+  Statement *s = statement(handle);
+  LOCK_DB(sqlite3_db_handle(s->vm));
   ErrorOut err = {error, cap};
-  sqlite3_stmt *st = (sqlite3_stmt *)(uintptr_t)s;
-  LOCK_DB(sqlite3_db_handle(st));
-  int rc = sqlite3_bind_double(st, (int)i, v);
-  return rc == SQLITE_OK ? 0 : fail_db(err, sqlite3_db_handle(st), rc);
+  uint32_t failure = begin_bind(s, i, err);
+  if (failure) return failure;
+  return end_bind(s, i, err, sqlite3_bind_null(s->vm, (int)i));
 }
 
-// SQLITE_TRANSIENT: SQLite takes its own copy, so the caller's buffer may go at once.
-uint32_t bsq_bind_text(uint64_t s, uint32_t i, const uint8_t *p, size_t n, uint8_t *error, size_t cap) {
+uint32_t bsq_bind_i64(uint64_t handle, uint32_t i, int64_t v, uint8_t *error, size_t cap) {
+  Statement *s = statement(handle);
+  LOCK_DB(sqlite3_db_handle(s->vm));
   ErrorOut err = {error, cap};
-  sqlite3_stmt *st = (sqlite3_stmt *)(uintptr_t)s;
-  LOCK_DB(sqlite3_db_handle(st));
-  if (n > INT_MAX) return fail_code(err, BSQ_BAD_ARG, "text too long");
-  int rc = sqlite3_bind_text(st, (int)i, p ? (const char *)p : "", (int)n, SQLITE_TRANSIENT);
-  return rc == SQLITE_OK ? 0 : fail_db(err, sqlite3_db_handle(st), rc);
+  uint32_t failure = begin_bind(s, i, err);
+  if (failure) return failure;
+  return end_bind(s, i, err, sqlite3_bind_int64(s->vm, (int)i, v));
 }
 
-uint32_t bsq_bind_bytes(uint64_t s, uint32_t i, const uint8_t *p, size_t n, uint8_t *error, size_t cap) {
+uint32_t bsq_bind_f64(uint64_t handle, uint32_t i, double v, uint8_t *error, size_t cap) {
+  Statement *s = statement(handle);
+  LOCK_DB(sqlite3_db_handle(s->vm));
   ErrorOut err = {error, cap};
-  sqlite3_stmt *st = (sqlite3_stmt *)(uintptr_t)s;
-  LOCK_DB(sqlite3_db_handle(st));
-  if (n > INT_MAX) return fail_code(err, BSQ_BAD_ARG, "bytes too long");
-  int rc = sqlite3_bind_blob(st, (int)i, p ? (const void *)p : "", (int)n, SQLITE_TRANSIENT);
-  return rc == SQLITE_OK ? 0 : fail_db(err, sqlite3_db_handle(st), rc);
+  uint32_t failure = begin_bind(s, i, err);
+  if (failure) return failure;
+  return end_bind(s, i, err, sqlite3_bind_double(s->vm, (int)i, v));
 }
 
-// Columns are numbered from 0.
-uint32_t bsq_column_count(uint64_t s) { return (uint32_t)sqlite3_column_count((sqlite3_stmt *)(uintptr_t)s); }
+// Non-null pointers distinguish zero-length slices from SQL NULL.
+static uint32_t bind_slice(Statement *s, uint32_t i, const uint8_t *p, size_t n, int text, ErrorOut err) {
+  LOCK_DB(sqlite3_db_handle(s->vm));
+  uint32_t failure = begin_bind(s, i, err);
+  if (failure) return failure;
+  if (n > INT_MAX || (n && !p)) return fail_code(err, BSQ_BAD_ARG, "invalid binding length");
+  const char *data = p ? (const char *)p : "";
+  int rc = text ? sqlite3_bind_text(s->vm, (int)i, data, (int)n, SQLITE_TRANSIENT)
+                : sqlite3_bind_blob(s->vm, (int)i, data, (int)n, SQLITE_TRANSIENT);
+  return end_bind(s, i, err, rc);
+}
 
-// 1 integer, 2 real, 3 text, 4 blob, 5 null.
-uint32_t bsq_column_type(uint64_t s, uint32_t c) { return (uint32_t)sqlite3_column_type((sqlite3_stmt *)(uintptr_t)s, (int)c); }
+uint32_t bsq_bind_text(uint64_t h, uint32_t i, const uint8_t *p, size_t n, uint8_t *error, size_t cap) {
+  return bind_slice(statement(h), i, p, n, 1, (ErrorOut){error, cap});
+}
 
-int64_t bsq_column_i64(uint64_t s, uint32_t c) { return (int64_t)sqlite3_column_int64((sqlite3_stmt *)(uintptr_t)s, (int)c); }
+uint32_t bsq_bind_bytes(uint64_t h, uint32_t i, const uint8_t *p, size_t n, uint8_t *error, size_t cap) {
+  return bind_slice(statement(h), i, p, n, 0, (ErrorOut){error, cap});
+}
 
-// NULL reads as 0.0, as sqlite3_column_int64 reads NULL as 0.
-double bsq_column_f64(uint64_t s, uint32_t c) { return sqlite3_column_double((sqlite3_stmt *)(uintptr_t)s, (int)c); }
+// Column count is available before stepping. Every getter needs a current
+// row, even if a cancelled step left SQLite paused on a previous row.
+uint32_t bsq_column_count(uint64_t handle) {
+  return sqlite3_column_count(statement(handle)->vm);
+}
 
-// The bytes of a text or blob column. The blob pointer is read before the length, as SQLite asks.
-uint32_t bsq_column_bytes(uint64_t s, uint32_t c, uint8_t *out, size_t cap) {
-  sqlite3_stmt *st = (sqlite3_stmt *)(uintptr_t)s;
-  LOCK_DB(sqlite3_db_handle(st));
-  const void *p = sqlite3_column_blob(st, (int)c);
-  int n = sqlite3_column_bytes(st, (int)c);
-  if (!p || n < 0) return 0;
-  return put(p, (size_t)n, out, cap);
+static int column_ready(Statement *s, uint32_t c, ErrorOut err) {
+  if (s->phase != ST_ROW) {
+    fail_code(err, BSQ_BAD_ARG, "no current row");
+    return 0;
+  }
+  if (c >= (uint32_t)sqlite3_column_count(s->vm)) {
+    fail_code(err, SQLITE_RANGE, sqlite3_errstr(SQLITE_RANGE));
+    return 0;
+  }
+  return 1;
+}
+
+uint32_t bsq_column_type(uint64_t handle, uint32_t c, uint8_t *error, size_t cap) {
+  Statement *s = statement(handle);
+  LOCK_DB(sqlite3_db_handle(s->vm));
+  if (!column_ready(s, c, (ErrorOut){error, cap})) return 0;
+  return sqlite3_column_type(s->vm, (int)c);
+}
+
+int64_t bsq_column_i64(uint64_t handle, uint32_t c, uint8_t *error, size_t cap) {
+  Statement *s = statement(handle);
+  LOCK_DB(sqlite3_db_handle(s->vm));
+  if (!column_ready(s, c, (ErrorOut){error, cap})) return 0;
+  return sqlite3_column_int64(s->vm, (int)c);
+}
+
+double bsq_column_f64(uint64_t handle, uint32_t c, uint8_t *error, size_t cap) {
+  Statement *s = statement(handle);
+  LOCK_DB(sqlite3_db_handle(s->vm));
+  ErrorOut err = {error, cap};
+  if (!column_ready(s, c, err)) return 0;
+  double value;
+  int rc = bsq_read_double(s->vm, (int)c, &value);
+  if (rc == SQLITE_OK) return value;
+  fail_code(err, (uint32_t)rc, sqlite3_errstr(rc));
+  return 0;
+}
+
+// BLOB length is available without expanding a zeroblob. Check for an
+// empty BLOB first because sqlite3_column_blob returns NULL for it and
+// sqlite3_errcode may still describe a different statement's failure.
+uint32_t bsq_column_bytes(uint64_t handle, uint32_t c, uint8_t *out, size_t cap, uint8_t *error, size_t len) {
+  Statement *s = statement(handle);
+  sqlite3 *db = sqlite3_db_handle(s->vm);
+  LOCK_DB(db);
+  ErrorOut err = {error, len};
+  if (!column_ready(s, c, err)) return 0;
+  int type = sqlite3_column_type(s->vm, (int)c);
+  if (type == SQLITE_NULL) return 0;
+  if (type == SQLITE_BLOB) {
+    int n = sqlite3_column_bytes(s->vm, (int)c);
+    if (!n) return 0;
+    const void *p = sqlite3_column_blob(s->vm, (int)c);
+    if (p) return put(p, (size_t)n, out, cap);
+  } else {
+    const void *p = sqlite3_column_text(s->vm, (int)c);
+    if (p) return put(p, (size_t)sqlite3_column_bytes(s->vm, (int)c), out, cap);
+  }
+  fail_code(err, SQLITE_NOMEM, sqlite3_errstr(SQLITE_NOMEM));
+  return 0;
 }
 
 // Prepares an insert with `want` parameters. On failure the error is set and NULL returned.
 static sqlite3_stmt *prepare_insert(ErrorOut err, sqlite3 *db, const uint8_t *sql, size_t sn, uint32_t want) {
-  if (sn > INT_MAX) { fail_code(err, BSQ_BAD_ARG, "statement too long"); return NULL; }
-  sqlite3_stmt *st = NULL;
-  int rc = sqlite3_prepare_v3(db, (const char *)sql, (int)sn, SQLITE_PREPARE_PERSISTENT, &st, NULL);
-  if (rc != SQLITE_OK) { fail_db(err, db, rc); return NULL; }
-  if (!st) { fail_code(err, BSQ_NO_STATEMENT, "the text holds no statement"); return NULL; }
+  sqlite3_stmt *st = prepare_one(err, db, sql, sn);
+  if (!st) return NULL;
   if (sqlite3_bind_parameter_count(st) != (int)want) {
     sqlite3_finalize(st);
     fail_code(err, BSQ_BAD_SHAPE, "the statement needs one parameter for each column");

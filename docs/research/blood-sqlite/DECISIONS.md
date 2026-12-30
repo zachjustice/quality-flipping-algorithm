@@ -382,3 +382,38 @@ synthetic files, a separate writer process, controlled clock samples and
 2,000 cancel/release races under ThreadSanitizer. It observes page I/O,
 WAL syncs and actual lock waits to check results independently of PRAGMA
 readback. It then runs F4, F2 and the offline Blood gate.
+
+## F7 • Statements and values
+
+Use prepare for one statement, exec for trusted scripts. Reject embedded
+NULs before preparing a prefix. SQLite parses trigger bodies and identifies
+the tail. Its tokenizer checks the tail without preparing it. Check PRAGMA
+tails before compilation because compilation itself can change the session.
+This includes EXPLAIN. SQLite still applies a PRAGMA assignment while
+parsing, so `PRAGMA foreign_keys=OFF SELECT 2` through Db.prepare reports a
+syntax error and leaves foreign keys off, as does its EXPLAIN form. Preparing
+the valid assignment applies it before any step. Request.prepare restores the
+setting in all three cases, so keep using it for guarded assignments.
+
+A statement handle now points to a bridge struct, not a sqlite3_stmt. It
+owns the VM and tracks its phase and bound slots. Bind every slot through
+SQLite's highest parameter index, including gaps, as required by positional
+callers. A repeated index shares one slot. Bind NULL explicitly. A failed
+rebind leaves its slot unbound. Reset clears bindings even when returning
+a previous execution error, so prepared loops rebind every slot per row.
+After completion or a step error, reset before executing again.
+
+Read storage class before conversion. Column getters require a current row
+and a valid zero-based index. The Blood methods propagate errors using a
+fresh diagnostic buffer per call. Preserve raw BLOB and TEXT bytes with
+column_bytes. Use column_text for validated UTF-8. Check BLOB size before
+requesting its pointer because an empty BLOB can return a null pointer
+while the connection still holds an unrelated allocation error. column_f64
+copies BLOB and unterminated or UTF-16 TEXT before parsing it, and SQLite
+returns 0.0 if that copy fails. Report NOMEM from the statement's own result
+for that call, never from the connection. NaN still binds as NULL, as in
+SQLite. The bulk insert helpers share the single-statement check. Their
+ignored bind results remain F9.
+
+Run `bash tools/blood-sqlite/checks/F7.sh` with S2 prerequisites. It runs
+the native statement, conversion and reuse cases and the offline Blood gate.

@@ -47,18 +47,20 @@ extern service DbFlat {
     fn finalize(s: u64, mut err: [u8]) -> u32 = "bsq_finalize"
     fn reset(s: u64, mut err: [u8]) -> u32 = "bsq_reset"
     fn step(s: u64, mut err: [u8]) -> u32 = "bsq_step"
+    fn parameter_count(s: u64) -> u32 = "bsq_parameter_count"
+    fn clear_bindings(s: u64, mut err: [u8]) -> u32 = "bsq_clear_bindings"
     fn bind_null(s: u64, i: u32, mut err: [u8]) -> u32 = "bsq_bind_null"
     fn bind_i64(s: u64, i: u32, v: i64, mut err: [u8]) -> u32 = "bsq_bind_i64"
     fn bind_f64(s: u64, i: u32, v: f64, mut err: [u8]) -> u32 = "bsq_bind_f64"
     fn bind_text(s: u64, i: u32, v: [u8], mut err: [u8]) -> u32 = "bsq_bind_text"
     fn bind_bytes(s: u64, i: u32, v: [u8], mut err: [u8]) -> u32 = "bsq_bind_bytes"
     fn column_count(s: u64) -> u32 = "bsq_column_count"
-    fn column_type(s: u64, c: u32) -> u32 = "bsq_column_type"
-    fn column_i64(s: u64, c: u32) -> i64 = "bsq_column_i64"
-    fn column_f64(s: u64, c: u32) -> f64 = "bsq_column_f64"
+    fn column_type(s: u64, c: u32, mut err: [u8]) -> u32 = "bsq_column_type"
+    fn column_i64(s: u64, c: u32, mut err: [u8]) -> i64 = "bsq_column_i64"
+    fn column_f64(s: u64, c: u32, mut err: [u8]) -> f64 = "bsq_column_f64"
     fn changes(h: u64) -> u64 = "bsq_changes"
     fn last_rowid(h: u64) -> i64 = "bsq_last_rowid"
-    fn column_bytes(s: u64, c: u32, mut out: [u8]) -> u32 = "bsq_column_bytes"
+    fn column_bytes(s: u64, c: u32, mut out: [u8], mut err: [u8]) -> u32 = "bsq_column_bytes"
     fn insert_u32(h: u64, sql: [u8], ncols: u32, v: [u32], mut err: [u8]) -> u32 = "bsq_insert_u32"
     fn insert_i64(h: u64, sql: [u8], ncols: u32, v: [i64], mut err: [u8]) -> u32 = "bsq_insert_i64"
     fn insert_text(h: u64, sql: [u8], bytes: [u8], offs: [u32], mut err: [u8]) -> u32 = "bsq_insert_text"
@@ -118,12 +120,15 @@ priv fn check_rc(rc: u32, err: [u8]) fails { DbError } {
 }
 
 /// The bytes of a column, copied: a small buffer first, a larger one when the value does not fit it.
-priv fn column_vec(s: u64, c: u32) -> Vec<u8> needs { DbFlat } {
+priv fn column_vec(s: u64, c: u32) -> Vec<u8> needs { DbFlat } fails { DbError } {
+    let err: [u8; 516] = [0; 516]
     let small: [u8; 256] = [0; 256]
-    let n = DbFlat.column_bytes(s, c, mut small).to_u64()
+    let n = DbFlat.column_bytes(s, c, mut small, mut err).to_u64()
+    check_rc(DbFlat.error_code(err), err)?
     if n <= 256 { return small[0..n].to_vec() }
     let big: Vec<u8> = std.Vec.filled<u8>(n, 0)
-    let _ = DbFlat.column_bytes(s, c, mut big)
+    let _ = DbFlat.column_bytes(s, c, mut big, mut err)
+    check_rc(DbFlat.error_code(err), err)?
     big
 }
 
@@ -295,6 +300,17 @@ priv fn prepare_h(h: u64, sql: str) -> u64 needs { DbFlat } fails { DbError } {
     s
 }
 
+/// Highest SQLite slot number. Bind every slot from 1 to this number,
+/// including gaps before numbered parameters. Explicit NULL counts.
+pub fn Stmt.parameter_count(s: Stmt) -> u32 needs { DbFlat } { DbFlat.parameter_count(s.handle) }
+
+/// Discard all bindings before the first step. For a running or completed
+/// statement, reset instead.
+pub fn Stmt.clear_bindings(s: Stmt) needs { DbFlat } fails { DbError } {
+    let err: [u8; 516] = [0; 516]
+    check_rc(DbFlat.clear_bindings(s.handle, mut err), err)?
+}
+
 /// Binds NULL to parameter `i`.
 pub fn Stmt.bind_null(s: Stmt, i: u32) needs { DbFlat } fails { DbError } {
     let err: [u8; 516] = [0; 516]
@@ -314,7 +330,8 @@ pub fn Stmt.bind_text(s: Stmt, i: u32, v: str) needs { DbFlat } fails { DbError 
     let err: [u8; 516] = [0; 516]
     check_rc(DbFlat.bind_text(s.handle, i, std.bytes.of_str(v), mut err), err)?
 }
-/// The same for text already held as bytes, valid UTF-8: no copy is made before SQLite takes its own.
+/// Bind bytes as TEXT. In a UTF-8 database, column_bytes preserves arbitrary
+/// bytes and column_text rejects malformed UTF-8.
 pub fn Stmt.bind_text_bytes(s: Stmt, i: u32, v: [u8]) needs { DbFlat } fails { DbError } {
     let err: [u8; 516] = [0; 516]
     check_rc(DbFlat.bind_text(s.handle, i, v, mut err), err)?
@@ -333,7 +350,8 @@ pub fn Stmt.step(s: Stmt) -> bool needs { DbFlat } fails { DbError } {
     fail DbError { code: rc, text: error_text(err) }
 }
 
-/// Starts the statement again, keeping its bindings.
+/// Reset before executing again. Clears bindings even when reporting
+/// an earlier step error.
 pub fn Stmt.reset(s: Stmt) needs { DbFlat } fails { DbError } {
     let err: [u8; 516] = [0; 516]
     check_rc(DbFlat.reset(s.handle, mut err), err)?
@@ -341,19 +359,43 @@ pub fn Stmt.reset(s: Stmt) needs { DbFlat } fails { DbError } {
 
 /// Columns of the current row are numbered from 0.
 pub fn Stmt.columns(s: Stmt) -> u32 needs { DbFlat } { DbFlat.column_count(s.handle) }
-pub fn Stmt.column_is_null(s: Stmt, c: u32) -> bool needs { DbFlat } { DbFlat.column_type(s.handle, c) == 5 }
-/// An integer column. NULL reads as 0: ask `column_is_null` first when that matters.
-pub fn Stmt.column_i64(s: Stmt, c: u32) -> i64 needs { DbFlat } { DbFlat.column_i64(s.handle, c) }
-/// A REAL column, bit for bit. NULL reads as 0.0, as `column_i64` reads NULL as 0.
-pub fn Stmt.column_f64(s: Stmt, c: u32) -> f64 needs { DbFlat } { DbFlat.column_f64(s.handle, c) }
+/// SQLite storage class before conversion. 1 integer, 2 real, 3 text,
+/// 4 blob, 5 NULL. Check this first when the storage class matters.
+pub fn Stmt.column_type(s: Stmt, c: u32) -> u32 needs { DbFlat } fails { DbError } {
+    let err: [u8; 516] = [0; 516]
+    let v = DbFlat.column_type(s.handle, c, mut err)
+    check_rc(DbFlat.error_code(err), err)?
+    v
+}
+
+pub fn Stmt.column_is_null(s: Stmt, c: u32) -> bool needs { DbFlat } fails { DbError } {
+    s.column_type(c)? == 5
+}
+
+/// SQLite numeric conversions return zero for NULL.
+pub fn Stmt.column_i64(s: Stmt, c: u32) -> i64 needs { DbFlat } fails { DbError } {
+    let err: [u8; 516] = [0; 516]
+    let v = DbFlat.column_i64(s.handle, c, mut err)
+    check_rc(DbFlat.error_code(err), err)?
+    v
+}
+
+pub fn Stmt.column_f64(s: Stmt, c: u32) -> f64 needs { DbFlat } fails { DbError } {
+    let err: [u8; 516] = [0; 516]
+    let v = DbFlat.column_f64(s.handle, c, mut err)
+    check_rc(DbFlat.error_code(err), err)?
+    v
+}
+
 /// A text column, copied. Fails when the stored bytes are not UTF-8.
 pub fn Stmt.column_text(s: Stmt, c: u32) -> str needs { DbFlat } fails { DbError } {
-    try { std.text.from_utf8(column_vec(s.handle, c))? } catch {
+    let data = column_vec(s.handle, c)?
+    try { std.text.from_utf8(data)? } catch {
         std.Malformed { .. } => fail wrapper_error(1005, "column $c is not UTF-8"),
     }
 }
 /// A text or blob column, copied.
-pub fn Stmt.column_bytes(s: Stmt, c: u32) -> Vec<u8> needs { DbFlat } { column_vec(s.handle, c) }
+pub fn Stmt.column_bytes(s: Stmt, c: u32) -> Vec<u8> needs { DbFlat } fails { DbError } { column_vec(s.handle, c)? }
 
 /// Releases the statement. Its last error, if any, is reported.
 pub fn Stmt.finalize(move s: Stmt) needs { DbFlat } fails { DbError } {
@@ -485,7 +527,15 @@ priv fn verdict(h: u64) -> (u32, str) needs { DbFlat } {
     let rc = DbFlat.step(s, mut err)
     while rc == 100 {
         rows += 1
-        if rows == 1 { first = std.text.from_utf8(column_vec(s, 0)) ?? "not UTF-8" }
+        if rows == 1 {
+            let data = try { column_vec(s, 0)? } catch {
+                DbError { code, text } => {
+                    let _ = DbFlat.finalize(s, mut err)
+                    return (code, text)
+                },
+            }
+            first = std.text.from_utf8(data) ?? "not UTF-8"
+        }
         rc = DbFlat.step(s, mut err)
     }
     if rc != 101 {

@@ -97,11 +97,18 @@ static void run(uint64_t h, const char *sql) {
   assert(!bsq_exec(h, TEXT(sql), OUT(err)));
 }
 
+static int64_t read_integer(uint64_t st, uint32_t c) {
+  Error err = {0};
+  int64_t value = bsq_column_i64(st, c, OUT(err));
+  assert(!bsq_error_code(OUT(err)));
+  return value;
+}
+
 static void scalar(uint64_t h, const char *sql, int value) {
   Error err = {0};
   uint64_t st = bsq_prepare(h, TEXT(sql), OUT(err));
   assert(st && bsq_step(st, OUT(err)) == SQLITE_ROW);
-  int64_t got = bsq_column_i64(st, 0);
+  int64_t got = read_integer(st, 0);
   if (got != value) fprintf(stderr, "%s returned %lld, expected %d\n", sql, (long long)got, value);
   assert(got == value);
   assert(!bsq_finalize(st, OUT(err)));
@@ -137,7 +144,7 @@ static void release_races(uint64_t h) {
     uint64_t next = bsq_request(5000);
     assert(next && !bsq_cancel(id));
     assert(bsq_step_request(next, st, OUT(err)) == SQLITE_ROW);
-    assert(bsq_column_i64(st, 0) == 1);
+    assert(read_integer(st, 0) == 1);
     while (atomic_load(&pending)) sched_yield();
     assert(bsq_step_request(next, st, OUT(err)) == SQLITE_DONE);
     assert(!bsq_reset(st, OUT(err)) && bsq_release(next));
@@ -416,7 +423,7 @@ static void compile_cancel(uint64_t h) {
       assert(!sqlite3_set_authorizer(db, NULL, NULL));
       assert(c.started == 1 && c.selects == !c.stop);
       assert(bsq_error_code(OUT(err)) == c.stop && bsq_release(c.id));
-      assert(bsq_step(other, OUT(cleanup)) == SQLITE_ROW && bsq_column_i64(other, 0) == 2);
+      assert(bsq_step(other, OUT(cleanup)) == SQLITE_ROW && read_integer(other, 0) == 2);
       assert(!bsq_finalize(other, OUT(cleanup)));
       if (!prepare && !c.stop) run(h, "DROP TABLE copied");
     }
@@ -534,18 +541,18 @@ static void single_opcode(uint64_t h, int checkpoint, uint32_t stop) {
     assert(bsq_finalize(st, OUT(cleanup)) == SQLITE_INTERRUPT);
   } else {
     assert(rc == SQLITE_ROW && pages > 512);
-    assert(sqlite3_stmt_status((sqlite3_stmt *)(uintptr_t)st, SQLITE_STMTSTATUS_VM_STEP, 0) < 32);
+    assert(sqlite3_stmt_status(statement(st)->vm, SQLITE_STMTSTATUS_VM_STEP, 0) < 32);
     if (checkpoint) {
-      assert(bsq_column_i64(st, 0) == 0);
-      assert(bsq_column_i64(st, 1) == bsq_column_i64(st, 2));
+      assert(read_integer(st, 0) == 0);
+      assert(read_integer(st, 1) == read_integer(st, 2));
     } else {
-      assert(bsq_column_i64(st, 0) == 768);
+      assert(read_integer(st, 0) == 768);
     }
     assert(bsq_step_request(signal.id, st, OUT(err)) == SQLITE_DONE);
     assert(!bsq_finalize(st, OUT(cleanup)));
   }
   assert(bsq_release(signal.id));
-  assert(bsq_step(other, OUT(err)) == SQLITE_ROW && bsq_column_i64(other, 0) == 2);
+  assert(bsq_step(other, OUT(err)) == SQLITE_ROW && read_integer(other, 0) == 2);
   assert(!bsq_finalize(other, OUT(err)));
 }
 
@@ -577,7 +584,7 @@ static void autocheckpoint(uint64_t h, uint32_t stop) {
   assert(stop ? pages >= 8 && pages < 128 : pages > 512);
   assert(bsq_exec_request(signal.id, h, TEXT("SELECT 1"), OUT(err)) == stop);
   assert(bsq_release(signal.id));
-  assert(bsq_step(other, OUT(err)) == SQLITE_ROW && bsq_column_i64(other, 0) == 2);
+  assert(bsq_step(other, OUT(err)) == SQLITE_ROW && read_integer(other, 0) == 2);
   assert(!bsq_finalize(other, OUT(err)));
   scalar(h, "SELECT count(*) FROM pages WHERE length(x)=3001", 768);
   run(h, "UPDATE pages SET x=zeroblob(3000); PRAGMA wal_autocheckpoint=0");
@@ -762,7 +769,7 @@ static uint64_t aligned_step(uint64_t h, const char *sql, uint32_t code) {
   Error err = {0}, cleanup = {0};
   uint64_t st = bsq_prepare(h, TEXT(sql), OUT(err));
   assert(st);
-  sqlite3_stmt *vm = (sqlite3_stmt *)(uintptr_t)st;
+  sqlite3_stmt *vm = statement(st)->vm;
   int total = 0, steps = 0;
   for (int i = 0; i < 512; ++i) {
     assert(bsq_step(st, OUT(cleanup)) == code);
@@ -789,7 +796,7 @@ static void busy_progress(uint64_t h) {
   assert(bsq_step_request(id, st, OUT(err)) == SQLITE_BUSY);
   assert(seconds() - start >= .09);
   oversleep_ms = 0;
-  assert(sqlite3_stmt_status((sqlite3_stmt *)(uintptr_t)st, SQLITE_STMTSTATUS_VM_STEP, 0) % 512 == 0);
+  assert(sqlite3_stmt_status(statement(st)->vm, SQLITE_STMTSTATUS_VM_STEP, 0) % 512 == 0);
   assert(bsq_error_code(OUT(err)) == SQLITE_BUSY);
   assert(bsq_finalize(st, OUT(cleanup)) == SQLITE_BUSY);
   assert(bsq_release(id));
@@ -820,7 +827,7 @@ static void cancel_on_error(uint64_t h, const char *sql, uint32_t code) {
   assert(bsq_step_request(id, st, OUT(err)) == code);
   read_clock = clock_gettime;
   assert(!cancel_on_wake && clock_ms == 30);
-  assert(sqlite3_stmt_status((sqlite3_stmt *)(uintptr_t)st, SQLITE_STMTSTATUS_VM_STEP, 0) % 512 == 0);
+  assert(sqlite3_stmt_status(statement(st)->vm, SQLITE_STMTSTATUS_VM_STEP, 0) % 512 == 0);
   assert(!sqlite3_trace_v2(db, 0, NULL, NULL));
   assert(bsq_error_code(OUT(err)) == code);
   assert(bsq_finalize(st, OUT(cleanup)) == code);
@@ -897,8 +904,8 @@ static int competing_checkpoint(void *arg, int prior) {
   atomic_store(&entered, 0);
   assert(bsq_step_request(other->id, st, OUT(err)) == SQLITE_ROW);
   assert(!sqlite3_trace_v2(db, 0, NULL, NULL));
-  assert(!atomic_load(&entered) && bsq_column_i64(st, 0) == 1);
-  assert(sqlite3_stmt_status((sqlite3_stmt *)(uintptr_t)st, SQLITE_STMTSTATUS_VM_STEP, 0) % 512 == 0);
+  assert(!atomic_load(&entered) && read_integer(st, 0) == 1);
+  assert(sqlite3_stmt_status(statement(st)->vm, SQLITE_STMTSTATUS_VM_STEP, 0) % 512 == 0);
   assert(bsq_step_request(other->id, st, OUT(err)) == SQLITE_DONE);
   assert(!bsq_finalize(st, OUT(err)));
   return 0;
@@ -1002,7 +1009,7 @@ static void checkpoint(uint64_t h) {
   uint64_t id = bsq_request(5000);
   uint64_t st = bsq_prepare_request(id, h, TEXT(sql), OUT(err));
   assert(st && bsq_step_request(id, st, OUT(err)) == SQLITE_ROW);
-  assert(bsq_column_i64(st, 0) == 1);
+  assert(read_integer(st, 0) == 1);
   assert(!bsq_reset(st, OUT(err)));
   assert(bsq_release(id));
 
@@ -1012,7 +1019,7 @@ static void checkpoint(uint64_t h) {
   oversleep_ms = 100;
   id = bsq_request(60);
   assert(bsq_step_request(id, st, OUT(err)) == SQLITE_ROW);
-  assert(bsq_column_i64(st, 0) == 1);
+  assert(read_integer(st, 0) == 1);
   assert(bsq_step_request(id, st, OUT(err)) == SQLITE_DONE);
   Error after_row = {0};
   assert(bsq_exec_request(id, h, TEXT("SELECT 1"), OUT(after_row)) == DEADLINE_CODE);
@@ -1129,7 +1136,7 @@ static void interrupted_tail(uint64_t h, uint64_t reader) {
     tail_id = 0;
     scalar(reader, "SELECT count(*) FROM t WHERE x=21", more + 1);
   }
-  assert(bsq_step(other, OUT(cleanup)) == SQLITE_ROW && bsq_column_i64(other, 0) == 2);
+  assert(bsq_step(other, OUT(cleanup)) == SQLITE_ROW && read_integer(other, 0) == 2);
   assert(!bsq_finalize(other, OUT(cleanup)));
 }
 
@@ -1164,7 +1171,7 @@ static void final_progress(uint64_t h, uint64_t reader) {
     sqlite3_commit_hook(db, cancel_commit, &hook);
     uint32_t rc = bsq_step_request(hook.id, st, OUT(err));
     assert(sqlite3_commit_hook(db, NULL, NULL) == &hook);
-    assert(sqlite3_stmt_status((sqlite3_stmt *)(uintptr_t)st, SQLITE_STMTSTATUS_VM_STEP, 0) > 512);
+    assert(sqlite3_stmt_status(statement(st)->vm, SQLITE_STMTSTATUS_VM_STEP, 0) > 512);
     if (veto) {
       assert(rc == SQLITE_CONSTRAINT_COMMITHOOK);
       assert(bsq_error_code(OUT(err)) == SQLITE_CONSTRAINT_COMMITHOOK);
@@ -1199,7 +1206,7 @@ static void journal_mode_result(void) {
   assert(st && !sqlite3_trace_v2(db, SQLITE_TRACE_ROW, cancel_row, &id));
   assert(bsq_step_request(id, st, OUT(err)) == SQLITE_ROW);
   assert(!sqlite3_trace_v2(db, 0, NULL, NULL));
-  assert(!strcmp((const char *)sqlite3_column_text((sqlite3_stmt *)(uintptr_t)st, 0), "wal"));
+  assert(!strcmp((const char *)sqlite3_column_text(statement(st)->vm, 0), "wal"));
   assert(bsq_step_request(id, st, OUT(err)) == SQLITE_DONE);
   assert(!bsq_finalize(st, OUT(err)));
   assert(bsq_exec_request(id, h, TEXT("SELECT 1"), OUT(err)) == SQLITE_INTERRUPT);
@@ -1356,7 +1363,7 @@ static void cancel_after_prepare(uint64_t h) {
         assert(bsq_error_code(OUT(step)) == SQLITE_INTERRUPT);
       } else {
         if (!fk) {
-          assert(rc == SQLITE_ROW && bsq_column_i64(st, 0) == 0);
+          assert(rc == SQLITE_ROW && read_integer(st, 0) == 0);
           rc = bsq_step_request(id, st, OUT(step));
         }
         assert(rc == SQLITE_DONE);
@@ -1394,10 +1401,10 @@ static void completed_pragma(uint64_t h) {
   uint64_t id = bsq_request(5000);
   uint64_t st = bsq_prepare_request(id, h, TEXT("/* scoped */ PRAGMA main.busy_timeout(0)"), OUT(err));
   assert(st && bsq_step_request(id, st, OUT(err)) == SQLITE_ROW);
-  assert(bsq_column_i64(st, 0) == 0);
+  assert(read_integer(st, 0) == 0);
   assert(bsq_cancel(id));
   assert(bsq_step_request(id, st, OUT(err)) == SQLITE_DONE);
-  assert(!sqlite3_stmt_busy((sqlite3_stmt *)(uintptr_t)st));
+  assert(!sqlite3_stmt_busy(statement(st)->vm));
   assert(!bsq_finalize(st, OUT(err)));
   assert(bsq_release(id));
   scalar(h, "PRAGMA busy_timeout", 0);
@@ -1438,7 +1445,7 @@ static void returning(uint64_t h, uint64_t reader) {
   assert(bsq_error_code(OUT(step)) == SQLITE_INTERRUPT);
   assert(bsq_finalize(st, OUT(cleanup)) == SQLITE_INTERRUPT);
   assert(bsq_release(id));
-  assert(bsq_step(other, OUT(cleanup)) == SQLITE_ROW && bsq_column_i64(other, 0) == 2);
+  assert(bsq_step(other, OUT(cleanup)) == SQLITE_ROW && read_integer(other, 0) == 2);
   assert(!bsq_finalize(other, OUT(cleanup)));
   scalar(reader, "SELECT count(*) FROM t WHERE x=13", 0);
   run(h, "BEGIN IMMEDIATE; ROLLBACK");
@@ -1471,7 +1478,7 @@ static void late(uint64_t h) {
       "WITH RECURSIVE c(x) AS (SELECT mark() UNION ALL SELECT x+1 FROM c WHERE x<100000) SELECT sum(x) FROM c"), OUT(err));
   assert(st && bsq_step_request(next, st, OUT(err)) == SQLITE_ROW);
   assert(!pthread_join(thread, NULL));
-  assert(bsq_column_i64(st, 0) == 5000050000LL);
+  assert(read_integer(st, 0) == 5000050000LL);
   assert(!bsq_finalize(st, OUT(err)));
   assert(bsq_release(old.id));
   assert(!bsq_cancel(old.id));

@@ -45,6 +45,26 @@ int bsq_first_token(const char *tail) {
   return 0;
 }
 
+// PRAGMA (even under EXPLAIN) may change the connection while compiling.
+// Validate its tail first. Only SQLite's parser splits other statements,
+// since a trigger body can contain semicolons between commands.
+int bsq_pragma_has_tail(const char *sql) {
+  int pragma = 0;
+  while (*sql) {
+    int token;
+    sql += sqlite3GetToken((const unsigned char *)sql, &token);
+    if (pragma) {
+      if (token == TK_SEMI) return bsq_first_token(sql) != 0;
+    } else if (token == TK_PRAGMA) {
+      pragma = 1;
+    } else if (token != TK_SPACE && token != TK_COMMENT && token != TK_SEMI &&
+               token != TK_EXPLAIN && token != TK_QUERY && token != TK_PLAN) {
+      return 0;
+    }
+  }
+  return 0;
+}
+
 // Checkpoints and journal mode changes take effect before SQLite publishes
 // the row. Preserve those outcomes even if the signal arrives at the row.
 // Read-only PRAGMAs can still be cancelled until the caller gets the row.
@@ -83,6 +103,19 @@ int bsq_interrupt_row(sqlite3_stmt *st) {
   sqlite3_interrupt(db);
   int rc = sqlite3_step(st);
   AtomicStore(&db->u1.isInterrupted, prior);
+  return rc;
+}
+
+// sqlite3_column_double returns 0.0 if it cannot allocate the copy it parses.
+// Only the VM's rc says so. Isolate this call from an earlier failure on the
+// row, then put that failure back for the next step or reset to report.
+int bsq_read_double(sqlite3_stmt *st, int c, double *out) {
+  Vdbe *v = (Vdbe *)st;
+  int prior = v->rc;
+  v->rc = SQLITE_OK;
+  *out = sqlite3_column_double(st, c);
+  int rc = v->rc;
+  if (rc == SQLITE_OK) v->rc = prior;
   return rc;
 }
 

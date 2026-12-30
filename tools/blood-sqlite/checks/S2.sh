@@ -63,7 +63,7 @@ for run in driver repeat; do
     if [[ $run == driver ]]; then
         "${compiler[@]}" check
         "${compiler[@]}" test 2>&1 | tee "$tmp/tests"
-        grep -Fxq 'ok listed=0 picked=33 executed=33 passed=33 failed=0 skipped=0 refused=0' "$tmp/tests"
+        grep -Fxq 'ok listed=0 picked=37 executed=37 passed=37 failed=0 skipped=0 refused=0' "$tmp/tests"
     fi
     "${compiler[@]}" build bloody_sqlite.example.main -o "$HOME/example"
     "$HOME/example" > "$tmp/$run.out"

@@ -26,7 +26,7 @@ priv fn count_other(path: str) -> i64 needs { bloody_sqlite.DbFlat, std.sys.Fs }
     let q = r.prepare("SELECT count(*) FROM bench")?
     defer q.finalize()?
     let _ = q.step()?
-    q.column_i64(0)
+    q.column_i64(0)?
 }
 
 priv fn run_work(path: str) -> str needs { bloody_sqlite.DbFlat, std.sys.Fs } fails { bloody_sqlite.DbError, std.sys.IoError } {
@@ -73,7 +73,7 @@ priv fn run_work(path: str) -> str needs { bloody_sqlite.DbFlat, std.sys.Fs } fa
             let txt = make_text(k)
             q.bind_text_bytes(1, txt)?
             if !q.step()? { fail bloody_sqlite.wrapper_error(1006, "lookup found no row") }
-            lookup_sum += q.column_i64(0)
+            lookup_sum += q.column_i64(0)?
             q.reset()?
         }
     }
@@ -90,8 +90,8 @@ priv fn run_work(path: str) -> str needs { bloody_sqlite.DbFlat, std.sys.Fs } fa
         defer q.finalize()?
         while q.step()? {
             group_count += 1
-            group_rows += q.column_i64(0)
-            group_sum += q.column_i64(1)
+            group_rows += q.column_i64(0)?
+            group_sum += q.column_i64(1)?
         }
     }
     t1 = std.perf.now_ns()
@@ -124,9 +124,9 @@ priv fn run_work(path: str) -> str needs { bloody_sqlite.DbFlat, std.sys.Fs } fa
         let q = db.prepare("SELECT count(*), sum(k), sum(n) FROM bench")?
         defer q.finalize()?
         let _ = q.step()?
-        rows = q.column_i64(0)
-        sum_k = q.column_i64(1)
-        sum_n = q.column_i64(2)
+        rows = q.column_i64(0)?
+        sum_k = q.column_i64(1)?
+        sum_n = q.column_i64(2)?
     }
 
     let out = "insert_ns=$insert_ns\n"

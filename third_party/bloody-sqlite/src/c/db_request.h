@@ -21,9 +21,11 @@ void bsq_watch_settings(sqlite3 *, BsqSettings *);
 void bsq_end_settings(BsqSettings *, int, sqlite3_stmt *);
 int bsq_busy_scope(sqlite3 *, int (*)(void *, int), void *);
 int bsq_first_token(const char *);
+int bsq_pragma_has_tail(const char *);
 int bsq_step_has_result(sqlite3_stmt *);
 int bsq_pragma_halt(sqlite3_stmt *);
 int bsq_interrupt_row(sqlite3_stmt *);
 void bsq_restore_interrupt(sqlite3 *, int);
+int bsq_read_double(sqlite3_stmt *, int, double *);
 
 #endif

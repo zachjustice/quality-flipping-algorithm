@@ -132,7 +132,7 @@ pub fn main() -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Stdi
                 let q = db.prepare("SELECT count(*) FROM item")?
                 defer q.finalize()?
                 let _ = q.step()?
-                "count=${q.column_i64(0)}\n"
+                "count=${q.column_i64(0)?}\n"
             } catch {
                 bloody_sqlite.DbError { code, text } => "sqlite $code: $text\n",
             }

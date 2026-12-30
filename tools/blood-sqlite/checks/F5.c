@@ -25,7 +25,8 @@ static void expect_value(const char *path, uint32_t mode, int value) {
     REQUIRE(h && sqlite3_db_readonly((sqlite3 *)(uintptr_t)h, "main") == 1);
     uint64_t s = bsq_prepare(h, BYTES("SELECT n FROM t"), OUT(e));
     REQUIRE(s && bsq_step(s, OUT(e)) == SQLITE_ROW);
-    REQUIRE(bsq_column_i64(s, 0) == value);
+    REQUIRE(bsq_column_i64(s, 0, OUT(e)) == value);
+    REQUIRE(!bsq_error_code(OUT(e)));
     REQUIRE(bsq_step(s, OUT(e)) == SQLITE_DONE && !bsq_finalize(s, OUT(e)));
     REQUIRE(!bsq_close(h, OUT(e)));
 }

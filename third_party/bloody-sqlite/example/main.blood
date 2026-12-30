@@ -16,7 +16,7 @@ priv fn fill(db: bloody_sqlite.Db) -> str needs { bloody_sqlite.DbFlat } fails {
     let q = db.prepare("SELECT count(*) FROM item")?
     defer q.finalize()?
     let _ = q.step()?
-    "count=${q.column_i64(0)}\n"
+    "count=${q.column_i64(0)?}\n"
 }
 
 /// Opens a new database, writes rows, reads them back and prints their count.

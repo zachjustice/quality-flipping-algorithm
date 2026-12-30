@@ -9,7 +9,7 @@ priv fn count_rows(db: Db, table: str) -> i64 needs { DbFlat } fails { DbError }
     let s = db.prepare("SELECT count(*) FROM $table")?
     defer s.finalize()?
     let _ = s.step()?
-    s.column_i64(0)
+    s.column_i64(0)?
 }
 
 /// The text of column 0 of the first row of `sql`, copied.
@@ -53,16 +53,16 @@ priv fn check_values(db: Db) needs { DbFlat } fails { DbError } {
     defer q.finalize()?
     assert q.columns() == 3
     assert q.step()?
-    assert q.column_i64(0) == -5
+    assert q.column_i64(0)? == -5
     assert q.column_text(1)? == "héllo"
-    let blob = q.column_bytes(2)
+    let blob = q.column_bytes(2)?
     assert blob.len() == 3
     assert blob[0] == 0 && blob[1] == 1 && blob[2] == 255
-    assert !q.column_is_null(0)
+    assert !q.column_is_null(0)?
     assert q.step()?
-    assert q.column_is_null(0)
-    assert q.column_is_null(1)
-    assert q.column_is_null(2)
+    assert q.column_is_null(0)?
+    assert q.column_is_null(1)?
+    assert q.column_is_null(2)?
     assert !q.step()?
 }
 
@@ -311,7 +311,7 @@ test "text and bytes longer than the first buffer come back whole" {
         defer q.finalize()?
         assert q.step()?
         assert q.column_text(0)?.len() == 1000
-        assert q.column_bytes(1).len() == 1000
+        assert q.column_bytes(1)?.len() == 1000
     }
 }
 
@@ -491,11 +491,11 @@ test "real values, rollback, changes and last row id agree with SQLite" {
             assert q.step()?
             assert q.column_text(0)? == kinds[k]
             if k < bits.len() {
-                assert !q.column_is_null(1)
-                assert std.f64.to_bits(q.column_f64(1)) == bits[k]
+                assert !q.column_is_null(1)?
+                assert std.f64.to_bits(q.column_f64(1)?) == bits[k]
             } else {
-                assert q.column_is_null(1)
-                assert q.column_f64(1) == 0.0
+                assert q.column_is_null(1)?
+                assert q.column_f64(1)? == 0.0
             }
         }
         assert !q.step()?
@@ -738,7 +738,7 @@ test "request cancellation stops dispatch and row iteration without blocking rol
         let s = r.prepare(db, "SELECT x FROM t ORDER BY x")?
         defer s.finalize()?
         assert r.step(s)?
-        assert s.column_i64(0) == 1
+        assert s.column_i64(0)? == 1
         assert cancel_request(r.cancel_id())
         let row = try { let _ = r.step(s)?; 0 } catch { DbError { code, .. } => code }
         assert row == 9
@@ -779,7 +779,129 @@ test "cancelling before the first step preserves the next borrower's timeout" {
         defer readback.finalize()?
         assert !cancel_request(old)
         assert next.step(readback)?
-        assert readback.column_i64(0) == 73
+        assert readback.column_i64(0)? == 73
+    }
+}
+
+test "bindings use SQLite slots and require fresh arguments including explicit NULL" {
+    provide { DbFlat, std.sys.Host } {
+        let t = std.test.TempDir.with_prefix("db")?
+        defer std.test.TempDir.close(move t)?
+        let db = Db.open_edit("${std.test.TempDir.path(t)}/slots.db")?
+        defer db.close()?
+        let s = db.prepare("SELECT ?3, ?1, ?, ?1, ?2")?
+        defer s.finalize()?
+        assert s.parameter_count() == 4
+        s.bind_i64(3, -9223372036854775808)?
+        s.bind_i64(1, 71)?
+        s.bind_i64(1, 72)?
+        s.bind_i64(4, 9223372036854775807)?
+        let missing = try { let _ = s.step()?; 0 } catch { DbError { code, .. } => wrapper_code(code) }
+        assert missing == 1002
+        s.bind_null(2)?
+        assert s.step()?
+        assert s.column_i64(0)? == -9223372036854775808
+        assert s.column_i64(1)? == 72
+        assert s.column_i64(2)? == 9223372036854775807
+        assert s.column_i64(3)? == 72
+        assert s.column_is_null(4)?
+        s.reset()?
+        let stale = try { let _ = s.step()?; 0 } catch { DbError { code, .. } => wrapper_code(code) }
+        assert stale == 1002
+        s.bind_null(1)?
+        s.bind_null(2)?
+        s.bind_null(3)?
+        s.bind_null(4)?
+        s.clear_bindings()?
+        let cleared = try { let _ = s.step()?; 0 } catch { DbError { code, .. } => wrapper_code(code) }
+        assert cleared == 1002
+    }
+}
+
+test "storage classes distinguish NULL empty text empty blob zero and arbitrary bytes" {
+    provide { DbFlat, std.sys.Host } {
+        let t = std.test.TempDir.with_prefix("db")?
+        defer std.test.TempDir.close(move t)?
+        let db = Db.open_edit("${std.test.TempDir.path(t)}/types.db")?
+        defer db.close()?
+        let s = db.prepare("SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8")?
+        defer s.finalize()?
+        s.bind_null(1)?
+        s.bind_text(2, "")?
+        s.bind_bytes(3, [])?
+        s.bind_i64(4, 0)?
+        s.bind_f64(5, 0.0)?
+        s.bind_text_bytes(6, [65, 0, 66])?
+        s.bind_bytes(7, [67, 0, 68])?
+        s.bind_text_bytes(8, [255])?
+        assert s.step()?
+        assert s.column_type(0)? == 5
+        assert s.column_type(1)? == 3 && s.column_text(1)? == ""
+        assert s.column_type(2)? == 4 && s.column_bytes(2)?.len() == 0
+        assert s.column_type(3)? == 1 && s.column_i64(3)? == 0
+        assert s.column_type(4)? == 2 && s.column_f64(4)? == 0.0
+        let text = s.column_text(5)?
+        let blob = s.column_bytes(6)?
+        let invalid = try { let _ = s.column_text(7)?; 0 } catch { DbError { code, .. } => wrapper_code(code) }
+        assert invalid == 1005
+        let raw = s.column_bytes(7)?
+        assert !s.step()?
+        let bytes = std.bytes.of_str(text)
+        assert bytes.len() == 3 && bytes[0] == 65 && bytes[1] == 0 && bytes[2] == 66
+        assert blob.len() == 3 && blob[0] == 67 && blob[1] == 0 && blob[2] == 68
+        assert raw.len() == 1 && raw[0] == 255
+    }
+}
+
+test "invalid row and column diagnostics survive the Blood boundary" {
+    provide { DbFlat, std.sys.Host } {
+        let t = std.test.TempDir.with_prefix("db")?
+        defer std.test.TempDir.close(move t)?
+        let db = Db.open_edit("${std.test.TempDir.path(t)}/state.db")?
+        defer db.close()?
+        let s = db.prepare("SELECT 0")?
+        defer s.finalize()?
+        let before = try { let _ = s.column_is_null(0)?; 0 } catch { DbError { code, .. } => wrapper_code(code) }
+        assert before == 1001
+        assert s.step()?
+        let integer = try { let _ = s.column_i64(1)?; 0 } catch { DbError { code, .. } => code }
+        let real = try { let _ = s.column_f64(1)?; 0 } catch { DbError { code, .. } => code }
+        let text = try { let _ = s.column_text(1)?; 0 } catch { DbError { code, .. } => code }
+        assert integer == 25 && real == 25 && text == 25
+        assert !s.step()?
+        let after = try { let _ = s.column_bytes(0)?; 0 } catch { DbError { code, .. } => wrapper_code(code) }
+        assert after == 1001
+    }
+}
+
+test "single prepares reject extra SQL and scripts reject NUL before running a prefix" {
+    provide { DbFlat, std.sys.Host } {
+        let t = std.test.TempDir.with_prefix("db")?
+        defer std.test.TempDir.close(move t)?
+        let db = Db.open_edit("${std.test.TempDir.path(t)}/script.db")?
+        defer db.close()?
+        let r = Request.start(5000)?
+        defer r.release()
+        let tail = try { db.prepare("SELECT 7; /* gap */ SELECT 8")?.finalize()?; 0 } catch {
+            DbError { code, .. } => wrapper_code(code)
+        }
+        assert tail == 1001
+        let zero: [u8; 1] = [0]
+        let nul = std.text.from_utf8_slice(zero) ?? ""
+        let hidden = try { r.prepare(db, "SELECT 1${nul}")?.finalize()?; 0 } catch {
+            DbError { code, .. } => wrapper_code(code)
+        }
+        assert hidden == 1001
+        r.exec(db, "CREATE TABLE t(x); CREATE TABLE log(x); CREATE TRIGGER audit AFTER INSERT ON t BEGIN INSERT INTO log VALUES(new.x); INSERT INTO log VALUES(0); END;")?
+        let script = try { db.exec("INSERT INTO t VALUES(3);${nul}SELECT 2")?; 0 } catch {
+            DbError { code, .. } => wrapper_code(code)
+        }
+        assert script == 1001
+        assert count_rows(db, "log")? == 0
+        let insert = r.prepare(db, "INSERT INTO t VALUES(4); ; -- done")?
+        defer insert.finalize()?
+        assert !r.step(insert)?
+        assert count_rows(db, "log")? == 2
     }
 }
 
