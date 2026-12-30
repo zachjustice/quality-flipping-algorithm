@@ -349,6 +349,18 @@ uint32_t bsq_h_run_write(uint64_t request, uint64_t h, int64_t *out, size_t on, 
   STATEMENT_CALL(bsq_run_write(request, raw, 0, out, on, error, cap));
 }
 
+uint32_t bsq_h_fetch(uint64_t request, uint64_t h, const uint8_t *args, size_t an, uint32_t max, uint8_t *out,
+                     size_t room, int64_t *info, size_t count, uint8_t *error, size_t cap) {
+  CHECKED_ERROR(err);
+  STATEMENT_CALL(bsq_fetch(request, raw, args, an, max, out, room, info, count, error, cap));
+}
+
+uint32_t bsq_h_execute(uint64_t request, uint64_t h, const uint8_t *args, size_t an, int64_t *out, size_t on,
+                       uint8_t *error, size_t cap) {
+  CHECKED_ERROR(err);
+  STATEMENT_CALL(bsq_execute(request, raw, args, an, out, on, error, cap));
+}
+
 // parameters, columns
 uint32_t bsq_h_shape(uint64_t h, uint32_t *out, size_t on, uint8_t *error, size_t cap) {
   CHECKED_ERROR(err);

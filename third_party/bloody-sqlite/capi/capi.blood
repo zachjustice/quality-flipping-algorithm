@@ -1,12 +1,12 @@
 /// The C ABI, version 1. C callers include bsqlite_client.h, which pairs each call with thread entry and the trap
-/// check. Bump REVISION when a released function changes meaning. A changed signature or a removed function needs
-/// new names (v2), so that an old client fails to link instead of calling the wrong thing.
+/// check. Bump REVISION when a released function changes meaning or one is added. A changed signature or a removed
+/// function needs new names (v2), so that an old client fails to link instead of calling the wrong thing.
 ///
 /// A result of 0 always means the call trapped. Success is 101, or 100 for a row. SQLite's extended codes and the
 /// wrapper's own (bit 31) are failures. Every buffer belongs to the caller and is only used during the call.
 namespace bloody_sqlite_capi
 
-priv const REVISION: u32 = 1
+priv const REVISION: u32 = 2
 priv const DONE: u32 = 101
 priv const BAD_HANDLE: u32 = 0x8000_03F5 // wrapper error 1013
 
@@ -114,6 +114,29 @@ pub fn step(request: u64, stmt: u64, mut err: [u8]) -> u32 needs { bloody_sqlite
 @export("bsqlite_v1_run_write")
 pub fn run_write(request: u64, stmt: u64, mut out: [i64], mut err: [u8]) -> u32 needs { bloody_sqlite.DbHandles } {
     status(bloody_sqlite.DbHandles.run_write(request, stmt, mut out, mut err))
+}
+
+/// Binds all arguments of a statement that has not started, then steps it. 100 means there may be more rows: call
+/// again without arguments. 101 means it is done. That and any failure leave it reset, with a write that did not
+/// complete rolled back. `max` limits the rows of one call, 0 is as many as fit.
+///
+/// Arguments and rows are packed in native byte order without padding. A value is one byte for its storage class,
+/// numbered as in `bind`, then 8 bytes for an integer or the bits of a real, or a u32 length and that many bytes for
+/// a text or blob.
+///
+/// `info` gets five numbers, also on failure: rows in `rows`, bytes they take, columns, how often SQLite recompiled
+/// the statement (columns may differ then), whether it can write. If the first row does not fit, there are no rows
+/// and the bytes say how large the buffer must be.
+@export("bsqlite_v1_fetch")
+pub fn fetch(request: u64, stmt: u64, args: [u8], max: u32, mut rows: [u8], mut info: [i64], mut err: [u8]) -> u32 needs { bloody_sqlite.DbHandles } {
+    status(bloody_sqlite.DbHandles.fetch(request, stmt, args, max, mut rows, mut info, mut err))
+}
+
+/// Binds as `fetch` does, runs a statement of any kind to its end without returning rows and resets it. Writes two
+/// numbers of the connection: rows changed, last rowid. Only INSERT, UPDATE and DELETE set the first.
+@export("bsqlite_v1_execute")
+pub fn execute(request: u64, stmt: u64, args: [u8], mut out: [i64], mut err: [u8]) -> u32 needs { bloody_sqlite.DbHandles } {
+    status(bloody_sqlite.DbHandles.execute(request, stmt, args, mut out, mut err))
 }
 
 /// Writes two numbers: parameters, columns.

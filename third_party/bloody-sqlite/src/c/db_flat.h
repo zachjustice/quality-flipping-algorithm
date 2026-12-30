@@ -45,6 +45,10 @@ uint32_t bsq_column_name(uint64_t s, uint32_t c, uint8_t *out, size_t cap, uint8
 uint32_t bsq_column_type(uint64_t s, uint32_t c, uint8_t *error, size_t cap);
 int64_t bsq_column_i64(uint64_t s, uint32_t c, uint8_t *error, size_t cap);
 double bsq_column_f64(uint64_t s, uint32_t c, uint8_t *error, size_t cap);
+uint32_t bsq_fetch(uint64_t id, uint64_t s, const uint8_t *args, size_t an, uint32_t max, uint8_t *out,
+                   size_t room, int64_t *info, size_t count, uint8_t *error, size_t cap);
+uint32_t bsq_execute(uint64_t id, uint64_t s, const uint8_t *args, size_t an, int64_t *result, size_t count,
+                     uint8_t *error, size_t cap);
 uint32_t bsq_column_bytes(uint64_t s, uint32_t c, uint8_t *out, size_t cap, uint8_t *error, size_t len);
 
 #endif

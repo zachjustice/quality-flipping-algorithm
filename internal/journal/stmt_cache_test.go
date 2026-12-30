@@ -8,8 +8,6 @@ import (
 	"path/filepath"
 	"sync"
 	"testing"
-
-	"modernc.org/sqlite"
 )
 
 // countingConnector wraps the real sqlite connector and counts what reaches
@@ -101,7 +99,7 @@ func (s *countingStmt) QueryContext(ctx context.Context, args []driver.NamedValu
 // given capacity over the counting connector.
 func openCountingDB(t *testing.T, capacity int) (*sql.DB, *countingConnector) {
 	t.Helper()
-	base, err := sqlite.NewConnector(filepath.Join(t.TempDir(), "cache.db"))
+	base, err := newCacheTestConnector(filepath.Join(t.TempDir(), "cache.db"))
 	if err != nil {
 		t.Fatal(err)
 	}

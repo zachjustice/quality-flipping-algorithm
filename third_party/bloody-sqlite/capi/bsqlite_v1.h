@@ -28,6 +28,8 @@ extern uint32_t bsqlite_v1_close(uint64_t db, uint8_t *err_ptr, size_t err_len);
 extern uint32_t bsqlite_v1_column(uint64_t stmt, uint32_t c, int64_t *cell_ptr, size_t cell_len, uint8_t *bytes_ptr, size_t bytes_len, uint8_t *err_ptr, size_t err_len);
 extern uint32_t bsqlite_v1_column_name(uint64_t stmt, uint32_t c, uint64_t *length_ptr, size_t length_len, uint8_t *bytes_ptr, size_t bytes_len, uint8_t *err_ptr, size_t err_len);
 extern uint32_t bsqlite_v1_exec(uint64_t request, uint64_t db, const uint8_t *sql_ptr, size_t sql_len, uint8_t *err_ptr, size_t err_len);
+extern uint32_t bsqlite_v1_execute(uint64_t request, uint64_t stmt, const uint8_t *args_ptr, size_t args_len, int64_t *out_ptr, size_t out_len, uint8_t *err_ptr, size_t err_len);
+extern uint32_t bsqlite_v1_fetch(uint64_t request, uint64_t stmt, const uint8_t *args_ptr, size_t args_len, uint32_t max, uint8_t *rows_ptr, size_t rows_len, int64_t *info_ptr, size_t info_len, uint8_t *err_ptr, size_t err_len);
 extern uint32_t bsqlite_v1_finalize(uint64_t stmt, uint8_t *err_ptr, size_t err_len);
 extern uint32_t bsqlite_v1_open(uint64_t request, const uint8_t *path_ptr, size_t path_len, uint32_t mode, uint32_t wal, uint32_t synchronous, uint32_t foreign_keys, uint32_t busy_ms, uint64_t *handle_ptr, size_t handle_len, uint8_t *err_ptr, size_t err_len);
 extern uint32_t bsqlite_v1_prepare(uint64_t request, uint64_t db, const uint8_t *sql_ptr, size_t sql_len, uint64_t *stmt_ptr, size_t stmt_len, uint8_t *err_ptr, size_t err_len);

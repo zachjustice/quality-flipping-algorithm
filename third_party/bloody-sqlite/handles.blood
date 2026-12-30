@@ -21,6 +21,8 @@ extern service DbHandles {
     fn clear_bindings(s: u64, mut err: [u8]) -> u32 = "bsq_h_clear_bindings"
     fn step(request: u64, s: u64, mut err: [u8]) -> u32 = "bsq_h_step"
     fn run_write(request: u64, s: u64, mut out: [i64], mut err: [u8]) -> u32 = "bsq_h_run_write"
+    fn fetch(request: u64, s: u64, args: [u8], max: u32, mut out: [u8], mut info: [i64], mut err: [u8]) -> u32 = "bsq_h_fetch"
+    fn execute(request: u64, s: u64, args: [u8], mut out: [i64], mut err: [u8]) -> u32 = "bsq_h_execute"
     fn shape(s: u64, mut out: [u32], mut err: [u8]) -> u32 = "bsq_h_shape"
     fn bind(s: u64, i: u32, storage: u32, number: i64, bytes: [u8], mut err: [u8]) -> u32 = "bsq_h_bind"
     fn column(s: u64, c: u32, mut cell: [i64], mut bytes: [u8], mut err: [u8]) -> u32 = "bsq_h_column"

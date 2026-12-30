@@ -26,7 +26,7 @@
 #include <string.h>
 #include "bsqlite_v1.h"
 
-#define BSQLITE_REVISION 1u // the library's must be at least this, and below bit 31 (an error)
+#define BSQLITE_REVISION 2u // the library's must be at least this, and below bit 31 (an error)
 #define BSQLITE_ERROR_SIZE 516
 #define BSQLITE_ROW 100u
 #define BSQLITE_DONE 101u
@@ -133,6 +133,21 @@ static inline uint32_t bsqlite_step(uint64_t request, uint64_t stmt, uint8_t *er
 // changes, last rowid
 static inline uint32_t bsqlite_run_write(uint64_t request, uint64_t stmt, int64_t out[2], uint8_t *err) {
   BSQLITE_CALL(err, bsqlite_v1_run_write(request, stmt, out, 2, err, BSQLITE_ERROR_SIZE));
+}
+
+// Binds the packed arguments of a statement that has not started and returns a
+// batch of packed rows, as described at bsqlite_v1_fetch in capi.blood. info is
+// rows, bytes, columns, recompilations, can write. Do not mix with
+// bsqlite_step while the statement runs.
+static inline uint32_t bsqlite_fetch(uint64_t request, uint64_t stmt, const uint8_t *args, size_t n, uint32_t max,
+                                     uint8_t *rows, size_t room, int64_t info[5], uint8_t *err) {
+  BSQLITE_CALL(err, bsqlite_v1_fetch(request, stmt, args, n, max, rows, room, info, 5, err, BSQLITE_ERROR_SIZE));
+}
+
+// The same without rows, to the end of the statement. out is changes, last rowid.
+static inline uint32_t bsqlite_execute(uint64_t request, uint64_t stmt, const uint8_t *args, size_t n, int64_t out[2],
+                                       uint8_t *err) {
+  BSQLITE_CALL(err, bsqlite_v1_execute(request, stmt, args, n, out, 2, err, BSQLITE_ERROR_SIZE));
 }
 
 // parameters, columns

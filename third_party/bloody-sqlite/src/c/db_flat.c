@@ -450,17 +450,32 @@ typedef struct {
   BsqSettings settings;
   int64_t busy_until;
   uint32_t wait_result;
+  int armed; // bsq_fetch keeps the timer on this scope between steps
 } Scope;
 
 static void leave_sql(Scope *s) {
+  if (s->armed) return;
   disarm_interrupt(s->request);
   bsq_restore_interrupt(s->db, s->was_interrupted);
+}
+
+// While armed the timer publishes the deadline too, within a millisecond. That
+// saves reading the clock for every row.
+static int armed_stop(Scope *s) {
+  return atomic_load(&s->request->stop_at) != INT64_MAX;
+}
+
+static void disarm(Scope *s) {
+  if (!s->armed) return;
+  s->armed = 0;
+  leave_sql(s);
 }
 
 // Check on both sides of timer startup. An expired request needs no
 // timer, and a short statement can commit before a new timer first runs.
 static uint32_t enter_sql(Scope *s) {
   s->wait_result = 0;
+  if (s->armed) return armed_stop(s) ? SQLITE_INTERRUPT : SQLITE_OK;
   if (stopped(s->request)) return SQLITE_INTERRUPT;
   if (!arm_interrupt(s->request, s->db)) return BSQ_SESSION;
   if (!stopped(s->request)) return SQLITE_OK;
@@ -689,6 +704,8 @@ typedef struct Statement {
   int rc, dml;                    // rc is a last error the VM no longer holds
   StatementPhase phase;
   uint32_t slots, missing;
+  uint8_t named;                  // has a :name, @name or $name parameter
+  uint8_t undelivered;            // bsq_fetch stopped on this row before copying it
   uint8_t bound[];
 } Statement;
 
@@ -769,6 +786,10 @@ static uint64_t own_statement(sqlite3_stmt *vm, ErrorOut err) {
   s->vm = vm;
   s->dml = bsq_is_dml(vm);
   s->slots = s->missing = slots;
+  for (uint32_t i = 1; i <= slots; ++i) {
+    const char *name = sqlite3_bind_parameter_name(vm, (int)i);
+    if (name && *name != '?') s->named = 1;
+  }
   return (uint64_t)(uintptr_t)s;
 }
 
@@ -849,6 +870,7 @@ uint32_t bsq_reset(uint64_t handle, uint8_t *error, size_t cap) {
   if (rc) fail_db(err, prior ? NULL : db, rc);
   s->rc = 0;
   s->phase = ST_READY;
+  s->undelivered = 0;
   uint32_t cleared = clear_bindings(s, rc ? (ErrorOut){0} : err);
   return rc ? (uint32_t)rc : cleared;
 }
@@ -871,6 +893,7 @@ static void note_rollback(Connection *c, sqlite3_stmt *st) {
 
 // Call once diagnostics are copied.
 static uint32_t step_result(Statement *s, uint32_t rc) {
+  s->undelivered = 0;
   s->phase = rc == SQLITE_ROW ? ST_ROW : ST_FINISHED;
   if (rc == SQLITE_DONE) note_rollback(s->owner, s->vm);
   end_undone_writes(s->owner);
@@ -968,6 +991,7 @@ static uint32_t step_request(Scope *s, sqlite3_stmt *st) {
   // Only a final halt remains after an acknowledged PRAGMA row. The timer
   // must not turn this completed operation into a failed one.
   int halt = bsq_pragma_halt(st);
+  if (halt) disarm(s);
   if (!halt) {
     uint32_t failure = enter_sql(s);
     if (failure) {
@@ -984,7 +1008,7 @@ static uint32_t step_request(Scope *s, sqlite3_stmt *st) {
   if (rc == SQLITE_ROW) {
     // wal_checkpoint encodes BUSY in a row, including a cancelled wait.
     if (s->wait_result) return s->wait_result == SQLITE_BUSY ? SQLITE_ROW : SQLITE_INTERRUPT;
-    if (stopped(s->request) && !bsq_step_has_result(st)) return cancel_step(st);
+    if ((s->armed ? armed_stop(s) : stopped(s->request)) && !bsq_step_has_result(st)) return cancel_step(st);
   }
   return rc;
 }
@@ -1126,7 +1150,9 @@ static uint32_t run_script(sqlite3 *db, Scope *s, const char *p, ErrorOut err) {
     if (rc) break;
     p = tail;
     if (!st) continue;
-    rc = check_active_write(st, err);
+    // SQLite would run it with NULLs.
+    if (sqlite3_bind_parameter_count(st)) rc = fail_code(err, BSQ_BAD_ARG, "a script cannot have parameters");
+    else rc = check_active_write(st, err);
     if (rc) {
       sqlite3_finalize(st);
       break;
@@ -1339,6 +1365,222 @@ uint32_t bsq_column_bytes(uint64_t handle, uint32_t c, uint8_t *out, size_t cap,
     if (p) return put(p, (size_t)sqlite3_column_bytes(s->vm, (int)c), out, cap);
   }
   fail_code(err, SQLITE_NOMEM, sqlite3_errstr(SQLITE_NOMEM));
+  return 0;
+}
+
+// Whole operations for callers that pay for every call. Values are packed
+// without padding in native byte order. Each is a storage class byte, then 8
+// bytes for an integer or the bits of a real, or a 4-byte length and that many
+// bytes for a text or blob. NULL is only the first byte.
+static uint32_t bind_packed(Statement *s, const uint8_t *p, size_t n, ErrorOut err) {
+  if (s->named) return fail_code(err, BSQ_BAD_ARG, "only ? and ?NNN parameters can be bound by position");
+  if (n && !p) return fail_code(err, BSQ_BAD_ARG, "missing packed arguments");
+  for (uint32_t i = 1; i <= s->slots; ++i) {
+    if (!n) return fail_code(err, BSQ_BAD_SHAPE, "missing statement argument");
+    uint8_t type = *p++;
+    --n;
+    uint32_t failure = begin_bind(s, i, err);
+    if (failure) return failure;
+    int rc;
+    if (type == SQLITE_NULL) {
+      rc = sqlite3_bind_null(s->vm, (int)i);
+    } else if (type == SQLITE_INTEGER || type == SQLITE_FLOAT) {
+      if (n < 8) return fail_code(err, BSQ_BAD_ARG, "truncated argument");
+      int64_t number;
+      double real;
+      memcpy(&number, p, 8);
+      memcpy(&real, p, 8);
+      p += 8;
+      n -= 8;
+      rc = type == SQLITE_INTEGER ? sqlite3_bind_int64(s->vm, (int)i, number)
+                                  : sqlite3_bind_double(s->vm, (int)i, real);
+    } else if (type == SQLITE_TEXT || type == SQLITE_BLOB) {
+      uint32_t size;
+      if (n < sizeof size) return fail_code(err, BSQ_BAD_ARG, "truncated argument");
+      memcpy(&size, p, sizeof size);
+      p += sizeof size;
+      n -= sizeof size;
+      if (size > n || size > INT_MAX) return fail_code(err, BSQ_BAD_ARG, "truncated argument");
+      const char *data = (const char *)p;
+      rc = type == SQLITE_TEXT ? sqlite3_bind_text(s->vm, (int)i, data, (int)size, SQLITE_TRANSIENT)
+                               : sqlite3_bind_blob(s->vm, (int)i, data, (int)size, SQLITE_TRANSIENT);
+      p += size;
+      n -= size;
+    } else {
+      return fail_code(err, BSQ_BAD_ARG, "unknown storage class");
+    }
+    failure = end_bind(s, i, err, rc);
+    if (failure) return failure;
+  }
+  return n ? fail_code(err, BSQ_BAD_SHAPE, "more arguments than parameters") : 0;
+}
+
+// Returns the size of the current row and writes it only if all of it fits.
+// The caller holds the connection mutex, so sqlite3_value access is safe.
+// Zero means that SQLite could not allocate a value.
+static size_t pack_row(sqlite3_stmt *vm, int columns, uint8_t *out, size_t room) {
+  size_t used = 0;
+  for (int c = 0; c < columns; ++c) {
+    sqlite3_value *v = sqlite3_column_value(vm, c);
+    uint8_t type = (uint8_t)sqlite3_value_type(v);
+    size_t size = 1;
+    uint8_t number[8];
+    const void *data = NULL;
+    uint32_t length = 0;
+    if (type == SQLITE_INTEGER) {
+      int64_t n = sqlite3_value_int64(v);
+      memcpy(number, &n, 8);
+      size += 8;
+    } else if (type == SQLITE_FLOAT) {
+      double real = sqlite3_value_double(v);
+      memcpy(number, &real, 8);
+      size += 8;
+    } else if (type == SQLITE_TEXT) {
+      data = sqlite3_value_text(v);
+      if (!data) return 0;
+      length = (uint32_t)sqlite3_value_bytes(v);
+      size += sizeof length + length;
+    } else if (type == SQLITE_BLOB) {
+      // Ask for the length first. After a failed read it is zero, and an empty
+      // blob has no pointer either.
+      length = (uint32_t)sqlite3_value_bytes(v);
+      if (length && !(data = sqlite3_value_blob(v))) return 0;
+      size += sizeof length + length;
+    }
+    if (used <= room && size <= room - used) {
+      uint8_t *p = out + used;
+      *p++ = type;
+      if (type == SQLITE_INTEGER || type == SQLITE_FLOAT) {
+        memcpy(p, number, 8);
+      } else if (type != SQLITE_NULL) {
+        memcpy(p, &length, sizeof length);
+        if (length) memcpy(p + sizeof length, data, length);
+      }
+    }
+    used += size;
+  }
+  return used;
+}
+
+typedef struct {
+  uint8_t *data; // NULL discards the rows
+  size_t room;
+  uint32_t max; // 0 is no limit
+} RowsOut;
+
+// info of bsq_fetch, the first five, and of bsq_execute, the last two
+enum { INFO_ROWS, INFO_BYTES, INFO_COLUMNS, INFO_RECOMPILED, INFO_WRITES, INFO_CHANGES, INFO_ROWID, INFO_COUNT };
+
+// Binds a statement that has not started, then steps until a row does not fit,
+// max rows are out or it ends. DONE and every failure leave it reset, with a
+// write that did not complete rolled back.
+static uint32_t run_batch(uint64_t id, Statement *s, const uint8_t *args, size_t an, RowsOut rows,
+                          int64_t info[INFO_COUNT], ErrorOut err) {
+  memset(info, 0, INFO_COUNT * sizeof *info);
+  if (!s->vm) return retired(err);
+  sqlite3 *db = sqlite3_db_handle(s->vm);
+  LOCK_DB(db);
+  uint64_t handle = (uint64_t)(uintptr_t)s;
+  Request *r = NULL;
+  uint32_t rc = 0;
+  if (s->phase == ST_READY) rc = bind_packed(s, args, an, err);
+  else if (an) rc = fail_code(err, BSQ_BAD_ARG, "reset before binding");
+  if (!rc && id) rc = pin(id, err, &r);
+  int undelivered = s->undelivered;
+  if (!rc) {
+    rc = check_step(s, err);
+    if (rc && r) unpin(r);
+  }
+  if (rc) {
+    abort_paused_write(s);
+    bsq_reset(handle, NULL, 0);
+    return rc;
+  }
+
+  Scope scope;
+  if (r) {
+    attach(&scope, r, db);
+    // If this fails, the first step finds out why and cleans up.
+    if (enter_sql(&scope) == SQLITE_OK) scope.armed = 1;
+  }
+  for (;;) {
+    if (!undelivered) {
+      rc = r ? step_request(&scope, s->vm) : (uint32_t)sqlite3_step(s->vm);
+      if (rc != SQLITE_ROW) break;
+      if (r) scope.settings.kind = 0; // accepted, a later failure must not undo it
+    }
+    undelivered = 0;
+    if (!rows.data) continue;
+    size_t left = rows.room - (size_t)info[INFO_BYTES];
+    size_t size = pack_row(s->vm, sqlite3_data_count(s->vm), rows.data + info[INFO_BYTES], left);
+    if (!size) {
+      rc = SQLITE_NOMEM;
+      break;
+    }
+    if (size > left) {
+      undelivered = 1;
+      if (!info[INFO_ROWS]) info[INFO_BYTES] = (int64_t)size;
+      rc = SQLITE_ROW;
+      break;
+    }
+    info[INFO_BYTES] += (int64_t)size;
+    if (++info[INFO_ROWS] == rows.max) {
+      rc = SQLITE_ROW;
+      break;
+    }
+  }
+  if (r) {
+    disarm(&scope);
+    rc = finish_request(&scope, err, rc);
+  } else if (rc != SQLITE_ROW && rc != SQLITE_DONE) {
+    fail_db(err, db, (int)rc);
+  }
+  info[INFO_COLUMNS] = sqlite3_column_count(s->vm);
+  info[INFO_RECOMPILED] = sqlite3_stmt_status(s->vm, SQLITE_STMTSTATUS_REPREPARE, 0);
+  info[INFO_WRITES] = !sqlite3_stmt_readonly(s->vm);
+  if (rc != SQLITE_ROW && rc != SQLITE_DONE) {
+    // A failed or cancelled read leaves the statement on its row.
+    step_result(s, sqlite3_stmt_busy(s->vm) && sqlite3_data_count(s->vm) ? SQLITE_ROW : rc);
+    abort_paused_write(s);
+    bsq_reset(handle, NULL, 0);
+    return rc;
+  }
+  info[INFO_CHANGES] = sqlite3_changes64(db);
+  info[INFO_ROWID] = sqlite3_last_insert_rowid(db);
+  step_result(s, rc);
+  s->undelivered = (uint8_t)undelivered;
+  if (rc == SQLITE_ROW) return rc;
+  uint32_t cleanup = bsq_reset(handle, err.data, err.len);
+  return cleanup ? cleanup : SQLITE_DONE;
+}
+
+// 100 when there may be more rows, 101 when the statement is done. info gets
+// the number of rows in out and their size, the columns, how often SQLite has
+// recompiled the statement (the columns may differ then) and whether it can
+// write. Rows before a failure are still in out. 100 without a row means that
+// the next one needs a buffer of the size given.
+uint32_t bsq_fetch(uint64_t id, uint64_t handle, const uint8_t *args, size_t an, uint32_t max, uint8_t *out,
+                   size_t room, int64_t *info, size_t count, uint8_t *error, size_t cap) {
+  ErrorOut err = {error, cap};
+  if (!out || !info || count != INFO_CHANGES) return fail_code(err, BSQ_BAD_ARG, "expected room for rows");
+  int64_t all[INFO_COUNT];
+  uint32_t rc = run_batch(id, statement(handle), args, an, (RowsOut){out, room, max}, all, err);
+  memcpy(info, all, count * sizeof *info);
+  return rc;
+}
+
+// Runs a statement of any kind to its end and discards its rows. result gets
+// the connection's change count and last insert rowid.
+uint32_t bsq_execute(uint64_t id, uint64_t handle, const uint8_t *args, size_t an, int64_t *result, size_t count,
+                     uint8_t *error, size_t cap) {
+  ErrorOut err = {error, cap};
+  Statement *s = statement(handle);
+  if (!result || count != 2) return fail_code(err, BSQ_BAD_ARG, "expected room for two numbers");
+  if (s->vm && s->phase != ST_READY) return fail_code(err, BSQ_BAD_ARG, "reset before executing");
+  int64_t all[INFO_COUNT];
+  uint32_t rc = run_batch(id, s, args, an, (RowsOut){0}, all, err);
+  if (rc != SQLITE_DONE) return rc;
+  memcpy(result, all + INFO_CHANGES, 2 * sizeof *result);
   return 0;
 }
 

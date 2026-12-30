@@ -558,3 +558,85 @@ Run `bash tools/blood-sqlite/checks/G1.sh` with the F2 prerequisites, Go and the
 module cache. It stresses the table under ThreadSanitizer and AddressSanitizer,
 runs the Go tests in `checks/g1` against the release library, repeats a trap
 after SQLite's work in a test-only build and ends with S2.
+
+## G2 • database/sql driver
+
+`internal/bloodsqlite` is the driver, behind the tag `bloodsqlite`. The untagged
+build does not see it and stays free of cgo. Selecting it in the application is
+A1. `tools/blood-sqlite/build.sh OUT` builds the library and writes `OUT/go.env`
+with the linker settings, `tools/blood-sqlite/test.sh` runs the tagged suite.
+
+**Batches.** One crossing costs 34 ns on an M4, reading a connection's state
+163 ns and starting and releasing a request 116 ns. One call per cell made a
+1,000-row scan take 1,354 µs against 493 µs for the whole reference scan, and a
+lookup 2.80 µs against 2.71 µs. So the ABI got `bsqlite_v1_fetch` and
+`bsqlite_v1_execute`, which bind, step and read in one call. Values are packed as
+a storage class and its bytes. The additions raise the library revision to 2 and
+the driver refuses to compile against 1. The first batch is one row, because a
+caller may want no more and the next can be costly to find. The second is 32
+rows, later ones fill 32 KB. A row that an endless search finds late can
+therefore reach the caller later than it was found.
+
+**Differences from modernc.org/sqlite**, all of which turn a silent mistake into
+an error or keep one from happening:
+
+- Unknown DSN parameters, `time.Time`, named arguments, a wrong number of
+  arguments and arguments to a script are errors. A script with parameters is
+  refused by the library, where SQLite would read them as NULL. A1 has to check
+  the DSNs of every call site against `parseDSN`.
+- A statement that can write runs to its end before its query returns. Its rows
+  are buffered, so a RETURNING row is never of a write that failed later, and
+  closing the rows early or a context that ends does not decide its outcome.
+- When SQLite itself rolls a transaction back, for example after a cancelled
+  write, the `sql.Tx` refuses further statements and Commit with code 516.
+  Otherwise they would commit one by one. This covers `BeginTx` only. Code that
+  sends BEGIN through a `sql.Conn` has no such guard, which A2 must look at.
+- A connection that is still in a transaction does not go back to the pool.
+
+**Failures.** SQLite's are `*Error` with `Code()`, like the reference. The
+library's own are `*LibraryError` without `Code()`, so that they never pass for a
+SQLite code. After a trap, or an unexpected handle error, the outcome is unknown.
+The call returns the error and never `driver.ErrBadConn`, because database/sql
+would repeat it. Only the check before the next use returns that.
+
+**Settings.** The library gives each connection 8 MiB of page cache. The driver
+sets SQLite's default of 2,000 KiB, as the reference has, since pools hold many
+connections. Durability is always synchronous=FULL.
+
+A kept PRAGMA statement takes effect every time it runs, although SQLite's
+program for it runs once, because SQLite compiles it again. The statement cache
+needs no exception.
+
+**Benchmark.** SPEC.md treats a noisy baseline as unresolved. `perf/compare`
+calls the reference noisy if the quartiles of its own rounds are more than a
+factor of 1.5 apart in any limited metric, whatever the ratio is. An interim
+version let such a metric pass if the 95% interval of its ratio was inside the
+limit. That was a loosening without the maintainer's approval and is gone.
+There are 15 paired rounds, SPEC.md asks for five. The script measures nothing
+unless the load falls below a third of the cores within five minutes, and at the
+end it may be at most one above that, for the benchmark's own process. A journal
+run is 60,000 requests. With 10,000 it took 0.6 seconds, and a few storage
+stalls decided its throughput. Memory growth fails if the peak at the end of a
+run is more than 1.10 times the peak at half.
+
+**On the maintainer's Mac the benchmark depends on the disk.** Of 17 runs eight
+passed, eight were unresolved and one failed with journal requests/s at 0.733.
+After the maintainer freed disk space it was seven passes and two unresolved, and
+three passes in five for the whole G2.sh. The last two of those were made in a
+row under a rule set before them, that both had to pass. The other 15 limited
+metrics are well inside their limits.
+
+The cause is fsync calls that stall for about 300 ms. Both engines make the same
+number of fsyncs and writes, but Blood stalls more often. Two thirds of that goes
+away when Blood is slowed to the reference's pace, the rest is unexplained. While
+the disk stalls, Blood's journal throughput is about 0.96 of the reference, so a
+run can land on either side of 0.95. Without stalls it is about 1.15, as in the
+last two runs. More rounds would not help, because the reference's spread does
+not shrink with them. Slowing the
+driver down or syncing less would clear the gate for the wrong reason, so
+neither was done. An END or `--verify` run on this Mac can therefore be
+unresolved or fail with unchanged code. The runs and experiments are in the README below.
+
+Run `bash tools/blood-sqlite/checks/G2.sh` with G1's prerequisites on an idle
+native machine. The results of its benchmark and how to repeat only that are in
+`tools/blood-sqlite/perf/README.md`. Linux amd64 has not been measured.
