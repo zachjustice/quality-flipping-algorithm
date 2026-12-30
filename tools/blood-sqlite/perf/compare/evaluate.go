@@ -103,14 +103,14 @@ func spread(values []float64) float64 {
 
 // evaluate decides on complete data only. A regression counts even if another
 // workload is inconclusive.
-func evaluate(runs []Run) report {
+func evaluate(runs []Run, workloads []string) report {
 	var failed, unresolved []string
 	var out report
 	pids := map[int]bool{}
 	pairs := map[string]map[int]map[string]Run{}
 	for _, r := range runs {
 		at := fmt.Sprintf("%s round %d %s", r.Workload, r.Round, r.Engine)
-		if problem := invalid(r); problem != "" {
+		if problem := invalid(r, workloads); problem != "" {
 			unresolved = append(unresolved, at+": "+problem)
 			continue
 		}
@@ -130,7 +130,7 @@ func evaluate(runs []Run) report {
 		pairs[r.Workload][r.Round][r.Engine] = r
 	}
 
-	for _, w := range perf.Workloads {
+	for _, w := range workloads {
 		var reference, candidate []Run
 		for _, round := range slices.Sorted(maps.Keys(pairs[w])) {
 			r, haveReference := pairs[w][round][perf.Reference]
@@ -189,9 +189,9 @@ func evaluate(runs []Run) report {
 	return out
 }
 
-func invalid(r Run) string {
+func invalid(r Run, workloads []string) string {
 	switch {
-	case !slices.Contains(perf.Workloads, r.Workload):
+	case !slices.Contains(workloads, r.Workload):
 		return "unknown workload"
 	case r.Engine != perf.Reference && r.Engine != perf.Blood:
 		return "unknown engine"

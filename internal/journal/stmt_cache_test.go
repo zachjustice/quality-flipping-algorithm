@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"database/sql/driver"
+	"errors"
 	"fmt"
 	"path/filepath"
 	"sync"
@@ -19,6 +20,7 @@ type countingConnector struct {
 	mu       sync.Mutex
 	prepared int
 	open     int
+	kept     map[string]int // how often a statement to keep was prepared, by its text
 }
 
 func (c *countingConnector) Connect(ctx context.Context) (driver.Conn, error) {
@@ -29,10 +31,11 @@ func (c *countingConnector) Connect(ctx context.Context) (driver.Conn, error) {
 	return &countingConn{sqliteConn: conn.(sqliteConn), counter: c}, nil
 }
 
-func (c *countingConnector) preparedKept() {
+func (c *countingConnector) preparedKept(query string) {
 	c.mu.Lock()
 	c.prepared++
 	c.open++
+	c.kept[query]++
 	c.mu.Unlock()
 }
 
@@ -64,7 +67,7 @@ func (c *countingConn) PrepareContext(ctx context.Context, query string) (driver
 	if err != nil {
 		return nil, err
 	}
-	c.counter.preparedKept()
+	c.counter.preparedKept(query)
 	return &countingStmt{Stmt: s, counter: c.counter}, nil
 }
 
@@ -105,7 +108,7 @@ func openCountingDB(t *testing.T, capacity int) (*sql.DB, *countingConnector) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	counter := &countingConnector{Connector: base}
+	counter := &countingConnector{Connector: base, kept: map[string]int{}}
 	db := sql.OpenDB(newStmtCacheConnector(counter, capacity))
 	t.Cleanup(func() { db.Close() })
 	if _, err := db.Exec("CREATE TABLE t (n INTEGER NOT NULL)"); err != nil {
@@ -305,5 +308,230 @@ func TestStmtCacheAppliesARepeatedPragma(t *testing.T) {
 		if err := db.QueryRow("PRAGMA busy_timeout").Scan(&ms); err != nil || ms != 5000 {
 			t.Fatalf("round %d: timeout %d afterwards, %v", round, ms, err)
 		}
+	}
+}
+
+// connOf pins one of the pool's connections for the rest of the test.
+func connOf(t *testing.T, db *sql.DB) *sql.Conn {
+	t.Helper()
+	conn, err := db.Conn(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { conn.Close() })
+	return conn
+}
+
+func mustExec(t *testing.T, conn *sql.Conn, query string, args ...any) {
+	t.Helper()
+	if _, err := conn.ExecContext(context.Background(), query, args...); err != nil {
+		t.Fatalf("%s: %v", query, err)
+	}
+}
+
+// A kept statement outlives the schema it was compiled for, whichever
+// connection changes it. It must follow, also after it has failed.
+func TestStmtCacheFollowsSchemaChanges(t *testing.T) {
+	db, counter := openCountingDB(t, 8)
+	reader, other := connOf(t, db), connOf(t, db)
+	const query = "SELECT * FROM t ORDER BY n"
+	read := func() (string, error) {
+		rows, err := reader.QueryContext(context.Background(), query)
+		if err != nil {
+			return "", err
+		}
+		defer rows.Close()
+		columns, err := rows.Columns()
+		if err != nil {
+			return "", err
+		}
+		all := fmt.Sprint(columns)
+		for rows.Next() {
+			values, into := make([]any, len(columns)), make([]any, len(columns))
+			for i := range values {
+				into[i] = &values[i]
+			}
+			if err := rows.Scan(into...); err != nil {
+				return "", err
+			}
+			all += fmt.Sprint(" ", values)
+		}
+		return all, rows.Err()
+	}
+	for _, step := range []struct {
+		by     *sql.Conn
+		change string
+		want   string // empty if the read must fail
+	}{
+		{other, "DELETE FROM t WHERE n > 2", "[n] [1] [2]"},
+		{other, "ALTER TABLE t ADD COLUMN side TEXT DEFAULT 'ask'", "[n side] [1 ask] [2 ask]"},
+		{reader, "ALTER TABLE t ADD COLUMN volume INTEGER DEFAULT 7", "[n side volume] [1 ask 7] [2 ask 7]"},
+		{other, "ALTER TABLE t DROP COLUMN side", "[n volume] [1 7] [2 7]"},
+		// Fails if the kept statement still holds the table.
+		{reader, "DROP TABLE t", ""},
+		{other, "CREATE TABLE t (m REAL, n INTEGER); INSERT INTO t VALUES (0.5, 9)", "[m n] [0.5 9]"},
+	} {
+		mustExec(t, step.by, step.change)
+		got, err := read()
+		if (err != nil) != (step.want == "") || got != step.want {
+			t.Fatalf("after %q: %q, %v, want %q", step.change, got, err, step.want)
+		}
+	}
+	if n := counter.kept[query]; n != 1 {
+		t.Errorf("prepared the query %d times, want 1", n)
+	}
+}
+
+// Open rows hold a snapshot, which keeps a checkpoint from finishing. Leaving
+// them early must end it and leave the kept statement ready for other values.
+func TestStmtCacheReleasesRowsLeftEarly(t *testing.T) {
+	db, counter := openCountingDB(t, 8)
+	reader, other := connOf(t, db), connOf(t, db)
+	// More rows than a driver reads ahead.
+	mustExec(t, other, `PRAGMA journal_mode=WAL; DELETE FROM t;
+		WITH RECURSIVE i(n) AS (SELECT 1 UNION ALL SELECT n+1 FROM i WHERE n < 20000) INSERT INTO t SELECT n FROM i`)
+	const query = "SELECT n FROM t WHERE n >= ? ORDER BY n"
+	blocked := func() bool {
+		t.Helper()
+		mustExec(t, other, "INSERT INTO t (n) VALUES (0)")
+		var busy, frames, done int
+		if err := other.QueryRowContext(context.Background(), "PRAGMA wal_checkpoint(TRUNCATE)").Scan(&busy, &frames, &done); err != nil {
+			t.Fatal(err)
+		}
+		return busy != 0
+	}
+	first := func(ctx context.Context, from int) *sql.Rows {
+		t.Helper()
+		rows, err := reader.QueryContext(ctx, query, from)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var n int
+		if !rows.Next() || rows.Scan(&n) != nil || n != from {
+			t.Fatalf("first row %d, %v, want %d", n, rows.Err(), from)
+		}
+		if !blocked() {
+			t.Fatal("open rows hold no snapshot, so this test shows nothing")
+		}
+		return rows
+	}
+	for i, leave := range []func(from int){
+		func(from int) {
+			if err := first(context.Background(), from).Close(); err != nil {
+				t.Fatal(err)
+			}
+		},
+		func(from int) {
+			var n int
+			if err := reader.QueryRowContext(context.Background(), query, from).Scan(&n); err != nil || n != from {
+				t.Fatalf("one row: %d, %v", n, err)
+			}
+		},
+		func(from int) {
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			rows := first(ctx, from)
+			cancel()
+			for rows.Next() {
+			}
+			if err := rows.Err(); !errors.Is(err, context.Canceled) {
+				t.Fatalf("cancelled rows ended with %v", err)
+			}
+			rows.Close()
+		},
+	} {
+		leave(100 * (i + 1))
+		if blocked() {
+			t.Errorf("way %d of leaving rows kept their snapshot", i)
+		}
+		if got := sumOver(t, reader, query, 19999); got != 19999+20000 {
+			t.Errorf("after way %d the statement read %d, want %d", i, got, 19999+20000)
+		}
+	}
+	if n := counter.kept[query]; n != 1 {
+		t.Errorf("prepared the query %d times, want 1", n)
+	}
+}
+
+// A failed write stays in the cache. Its next run must neither repeat the
+// error nor see the values it failed with.
+func TestStmtCacheKeepsAFailedWriteUsable(t *testing.T) {
+	db, counter := openCountingDB(t, 8)
+	conn := connOf(t, db)
+	mustExec(t, conn, "CREATE TABLE notes (id INTEGER PRIMARY KEY, note TEXT)")
+	const insert = "INSERT INTO notes VALUES (?, ?)"
+	mustExec(t, conn, insert, 1, "first")
+	for id := 2; id <= 4; id++ {
+		_, err := conn.ExecContext(context.Background(), insert, 1, "again")
+		var coded interface{ Code() int }
+		if !errors.As(err, &coded) || coded.Code() != 1555 {
+			t.Fatalf("a duplicate key gave %v, want SQLite code 1555", err)
+		}
+		mustExec(t, conn, insert, id, nil)
+	}
+	var stored string
+	if err := conn.QueryRowContext(context.Background(), "SELECT group_concat(id || coalesce(note, '-'), ' ' ORDER BY id) FROM notes").Scan(&stored); err != nil {
+		t.Fatal(err)
+	}
+	if want := "1first 2- 3- 4-"; stored != want {
+		t.Errorf("stored %q, want %q", stored, want)
+	}
+	if n := counter.kept[insert]; n != 1 {
+		t.Errorf("prepared the insert %d times, want 1", n)
+	}
+}
+
+// The journal's own connections use the cache and stay within its bound,
+// however many texts its dynamic IN lists make.
+func TestStmtCacheBoundsAnOpenedJournal(t *testing.T) {
+	conn := connOf(t, newTestJournal(t).db.DB)
+	for i := range 3 * stmtCacheCapacity {
+		if got := sumOver(t, conn, fmt.Sprintf("SELECT %d", i)); got != i {
+			t.Fatalf("query %d = %d", i, got)
+		}
+	}
+	if err := conn.Raw(func(dc any) error {
+		c, ok := dc.(*cachingConn)
+		if !ok {
+			return fmt.Errorf("a journal's connection is a %T", dc)
+		}
+		if c.lru.Len() != stmtCacheCapacity || len(c.byQuery) != stmtCacheCapacity {
+			return fmt.Errorf("%d statements kept, %d findable, want %d", c.lru.Len(), len(c.byQuery), stmtCacheCapacity)
+		}
+		return nil
+	}); err != nil {
+		t.Error(err)
+	}
+}
+
+// BenchmarkStmtCache compares two journal-like statements that stay in the
+// cache with the same two pushing each other out.
+func BenchmarkStmtCache(b *testing.B) {
+	for name, capacity := range map[string]int{"kept": 2, "evicted": 1} {
+		b.Run(name, func(b *testing.B) {
+			base, err := sqlitedriver.NewConnector(filepath.Join(b.TempDir(), "cache.db"))
+			if err != nil {
+				b.Fatal(err)
+			}
+			db := sql.OpenDB(newStmtCacheConnector(base, capacity))
+			defer db.Close()
+			db.SetMaxOpenConns(1)
+			if _, err := db.Exec(`CREATE TABLE orders (id INTEGER PRIMARY KEY, owner TEXT NOT NULL, status TEXT NOT NULL, price INTEGER);
+				CREATE INDEX orders_owner ON orders (owner, status);
+				INSERT INTO orders VALUES (1, 'a', 'open', 5), (2, 'a', 'filled', 6), (3, 'b', 'open', 7)`); err != nil {
+				b.Fatal(err)
+			}
+			for b.Loop() {
+				for _, query := range []string{
+					"SELECT id FROM orders WHERE id = ? AND owner = ?",
+					"SELECT max(price) FROM orders WHERE id <= ? AND owner = ? AND status <> 'cancelled'",
+				} {
+					var n int
+					if err := db.QueryRow(query, 1, "a").Scan(&n); err != nil {
+						b.Fatal(err)
+					}
+				}
+			}
+		})
 	}
 }

@@ -2,9 +2,9 @@
 // its raw timings. The build tag bloodsqlite selects the Blood driver, without
 // it the client uses the reference driver. Everything else is shared.
 //
-//	client -mode generate -db FILE              write the fixture
-//	client -mode run -workload NAME -db FILE    time a workload on a copy of it
-//	client -mode verify -workload NAME -db FILE check what that run stored
+//	client -mode generate -workload NAME -db FILE write the fixture
+//	client -mode run -workload NAME -db FILE      time a workload on a copy of it
+//	client -mode verify -workload NAME -db FILE   check what that run stored
 package main
 
 import (
@@ -19,6 +19,8 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/zachjustice/quality-flipping-algorithm/internal/sqlitedriver"
+	"github.com/zachjustice/quality-flipping-algorithm/internal/store"
 	"github.com/zachjustice/quality-flipping-algorithm/tools/blood-sqlite/perf"
 )
 
@@ -105,6 +107,7 @@ func pick(i, n int) int { return int(uint64(i) * 2654435761 % uint64(n)) }
 type workload struct {
 	requests, warmup, rows int
 	prepare                func(context.Context, *sql.DB) (func(i int) (float64, error), error)
+	market                 func(*store.Store) func(i int) (float64, error) // instead of prepare, on a market.db
 	want                   func(i int) float64
 	stored                 func(db *sql.DB, requests int) error
 }
@@ -131,6 +134,11 @@ var workloads = map[string]workload{
 		want: func(int) float64 { return insertRows }},
 	"journal": {requests: 60000, warmup: 1000, rows: 3, prepare: journal, stored: journalStored,
 		want: func(i int) float64 { return float64(i/orders) + 1 }},
+
+	"window": {requests: 1000, warmup: 2 * windowSlots, rows: windowItems, market: window, stored: windowStored,
+		want: func(int) float64 { return windowItems }},
+	"rollup": {requests: 1000, warmup: 5 * marketHours, rows: 14*marketItems + 3, market: rollup, stored: rollupStored, want: rollupWant},
+	"stream": {requests: 1000, warmup: 100, rows: streamBuckets * marketItems, market: stream, stored: marketUnchanged, want: streamWant},
 }
 
 func lookup(ctx context.Context, db *sql.DB) (func(int) (float64, error), error) {
@@ -380,7 +388,13 @@ func run(name, path string) (perf.Sample, error) {
 	s := perf.Sample{Workload: name, PID: os.Getpid(), Rows: w.requests * w.rows, Settings: map[string]string{},
 		LatencyNS: make([]int64, w.requests)}
 	s.Engine, s.Revision = identify()
-	db, err := open(path, "&_journal_mode=WAL")
+	var db *sql.DB
+	var err error
+	if w.market != nil {
+		db, err = sql.Open(sqlitedriver.Name, path+"?_busy_timeout=5000") // as store.Open does
+	} else {
+		db, err = open(path, "&_journal_mode=WAL")
+	}
 	if err != nil {
 		return s, err
 	}
@@ -400,8 +414,15 @@ func run(name, path string) (perf.Sample, error) {
 	// Request handlers pass contexts that can be cancelled.
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	request, err := w.prepare(ctx, db)
-	if err != nil {
+	var request func(int) (float64, error)
+	if w.market != nil {
+		market, err := store.Open(path)
+		if err != nil {
+			return s, err
+		}
+		defer market.Close()
+		request = w.market(market)
+	} else if request, err = w.prepare(ctx, db); err != nil {
 		return s, err
 	}
 	results := make([]float64, w.warmup+w.requests)
@@ -452,13 +473,17 @@ func verify(name, path string) error {
 
 func main() {
 	mode := flag.String("mode", "", "generate, run or verify")
-	name := flag.String("workload", "", "lookup, scan, insert or journal")
+	name := flag.String("workload", "", "one of perf.Suites")
 	path := flag.String("db", "", "database file")
 	flag.Parse()
 	var err error
 	switch *mode {
 	case "generate":
-		err = generate(*path)
+		if workloads[*name].market != nil {
+			err = generateMarket(*path)
+		} else {
+			err = generate(*path)
+		}
 	case "run":
 		var s perf.Sample
 		if s, err = run(*name, *path); err == nil {

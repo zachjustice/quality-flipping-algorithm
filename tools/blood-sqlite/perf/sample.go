@@ -18,8 +18,11 @@ type Sample struct {
 	LatencyNS []int64 `json:"latency_ns"`
 }
 
-// Workloads are all required.
-var Workloads = []string{"lookup", "scan", "insert", "journal"}
+// Suites lists the workloads of each benchmark. All of them are required.
+var Suites = map[string][]string{
+	"driver": {"lookup", "scan", "insert", "journal"}, // SPEC.md, before A1
+	"loops":  {"window", "rollup", "stream"},          // of internal/store, for A3
+}
 
 // The two engines a client can be built with.
 const (

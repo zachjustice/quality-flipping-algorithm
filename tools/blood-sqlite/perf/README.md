@@ -22,9 +22,12 @@ Do not change a limit then. Find a quieter machine. Raw timings, peak memory of
 every process, the host and the versions stay in
 `.scratch/blood-sqlite/G2/perf-*`.
 
+`G2-perf.sh loops` times the loops of `internal/store` instead, see
+[below](#loops-of-internalstore). It is the last step of `checks/A3.sh`.
+
 - `client` runs one workload in a fresh process. `compare` runs the pairs, the
   engine that goes first alternates, and decides.
-- Every run starts from a copy of the same generated file of 9,781,248 bytes with
+- Every run of the driver benchmark starts from a copy of the same generated file of 9,781,248 bytes with
   300,000 prices and 5,000 orders. Both use WAL, synchronous=FULL, 2,000 KiB of
   page cache and at most four connections. `compare` rejects a pair whose
   settings, SQLite version or row counts differ.
@@ -167,3 +170,52 @@ blocks at random gives a median below 0.95 in 40% of the draws. When the disk
 does not stall, the ratio is about 1.15.
 
 Linux amd64 has not been measured.
+
+## Loops of internal/store
+
+`checks/G2-perf.sh loops`, for A3. The clients call `store.InsertWindow`,
+`HourlyMetrics` and `ScanBucketVolumes` on a market.db of 144,000 rows. The
+limits and the rules for noise and idleness are those above, with five pairs.
+Every request changes the values it writes, because the engines treat a rewrite
+of equal values differently (DECISIONS.md, A3).
+
+| Workload | A request | Warmup | Timed |
+| --- | --- | ---: | ---: |
+| window | one five-minute window, 4,500 prepared inserts in one transaction | 96 | 1,000 |
+| rollup | change one row, aggregate its hour from 12,001 rows, insert and read back 1,001 | 60 | 1,000 |
+| stream | 10,000 rows in key order | 100 | 1,000 |
+
+2026-12-30, same host and versions as above, final code, on mains power. The load
+was 2.4 at the start and 3.2 at the end:
+
+| Workload | Metric | Reference | Blood | Ratio | Lowest | Highest | Limit | Reference spread |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| window | p50 µs | 20325 | 5013 | 0.244 | 0.171 | 0.254 | - | 1.05 |
+| window | p95 µs | 21941 | 5509 | 0.245 | 0.184 | 0.270 | 1.10 | 1.04 |
+| window | p99 µs | 23036 | 7466 | 0.320 | 0.218 | 0.328 | 1.10 | 1.03 |
+| window | requests/s | 48.9 | 196.4 | 4.030 | 3.893 | 5.749 | 0.95 | 1.05 |
+| window | peak RSS | 28.4 MB | 24.6 MB | 0.879 | 0.837 | 0.888 | 1.10 | 1.02 |
+| rollup | p50 µs | 8690 | 6173 | 0.710 | 0.692 | 0.718 | - | 1.02 |
+| rollup | p95 µs | 9493 | 6792 | 0.715 | 0.672 | 0.779 | 1.10 | 1.08 |
+| rollup | p99 µs | 10061 | 7507 | 0.746 | 0.680 | 0.838 | 1.10 | 1.07 |
+| rollup | requests/s | 113.6 | 160.1 | 1.409 | 1.375 | 1.454 | 0.95 | 1.03 |
+| rollup | peak RSS | 26.1 MB | 23.3 MB | 0.872 | 0.869 | 0.917 | 1.10 | 1.02 |
+| stream | p50 µs | 2702 | 1673 | 0.618 | 0.594 | 0.627 | - | 1.04 |
+| stream | p95 µs | 2964 | 1831 | 0.618 | 0.555 | 0.644 | 1.10 | 1.15 |
+| stream | p99 µs | 3300 | 1954 | 0.603 | 0.481 | 0.680 | 1.10 | 1.21 |
+| stream | requests/s | 363.2 | 586.5 | 1.624 | 1.591 | 1.713 | 0.95 | 1.06 |
+| stream | peak RSS | 21.9 MB | 22.0 MB | 1.001 | 0.972 | 1.021 | 1.10 | 1.01 |
+
+A3.sh ran four times in full:
+
+| Run | Load at start and end | Noisy metrics of 12 | Closest to its limit | Verdict |
+| --- | --- | --- | --- | --- |
+| 1, on a nearly empty battery | 2.3, 2.4 | 0 | stream peak RSS 0.993 | pass |
+| 2 | 5.9 | - | - | unresolved, not idle, nothing measured |
+| 3 | 2.5, 5.1 | 5: window p95 and p99, rollup p95, p99 and requests/s | stream peak RSS 0.988 | unresolved, also not idle |
+| 4, above | 2.4, 3.2 | 0 | stream peak RSS 1.001 | pass |
+
+In runs 1, 3 and 4 no single pair was outside a limit. On the battery both
+engines took about twice as long. The driver benchmark ran once in that state
+with the shared harness and passed, with 0 of 16 metrics noisy and lookup peak
+RSS closest at 0.947.

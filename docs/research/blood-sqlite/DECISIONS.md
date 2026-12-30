@@ -754,3 +754,43 @@ between the reads of one transaction.
 Run `bash tools/blood-sqlite/checks/A2.sh` with G2's prerequisites, without the
 idle machine. It runs the same named tests on both drivers, with `-race` on
 Blood, then those of the driver.
+
+## A3 • Statement cache and loops
+
+The cache in `internal/journal/stmt_cache.go` and the loops of `internal/store`
+stay as they were. Both already did what the README asks on both drivers. A3
+adds the proof, the benchmark and the check of the bulk helpers.
+
+**Cache.** 128 statements a connection, the same number as before. A kept
+statement follows schema changes from any connection, survives its own failures
+and ends its snapshot when rows are left early. Without the cache two small
+journal-like queries take about 1.5 to 2.1 times as long on the reference and
+1.7 to 2.1 times on Blood (`BenchmarkStmtCache`, three runs), so it earns its
+place on Blood too.
+
+**Loops.** `InsertWindow` and `rollUpHour` compile their insert once and bind
+every value of every row, so a missing price is never the one of the row before.
+A refused row takes the whole window back. The market-wide reads follow the
+primary key without a sort. A one-item read does sort, but only the rows of that
+item. A scan ten times as long needs no more memory.
+
+**The bulk helpers of F9 stay as they are, unused.** They ignore failed binds and
+cannot store a missing price. The loops are faster than the reference without
+them. What a helper could still save was not measured. `checks/A3.sh` builds the
+library without their C code. It links, so nothing in it can call them, and the
+library is the only C code in QFA. Enabling them needs the work of F9 first.
+
+**Rewriting a row with the same values** writes nothing on Blood but one page on
+the reference. SQLite skips the write unless it is built with
+SQLITE_ENABLE_PREUPDATE_HOOK, which modernc.org/sqlite is. Changed rows are
+written by both. Tests and benchmarks that need a write must change a value.
+
+**Benchmark.** `G2-perf.sh loops` runs the loops of `internal/store` with the
+harness, limits and noise rule of G2, with five pairs. That is SPEC.md's minimum,
+and the ratios are far from the limits. The reference takes four times as long
+for a window. About half of that gap comes from the trigger on `five_minute`,
+for which its allocator asks the system for memory on every row.
+
+Run `bash tools/blood-sqlite/checks/A3.sh` with G2's prerequisites on an idle
+native machine. Its last step takes five to ten minutes. Results and rules are in
+`tools/blood-sqlite/perf/README.md`. Linux amd64 has not been run.

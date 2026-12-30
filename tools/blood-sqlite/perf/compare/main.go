@@ -1,7 +1,8 @@
 // Command compare times the reference and the Blood driver against each other
 // and fails unless Blood is inside the budget of SPEC.md. Every measurement is
 // a fresh process on a fresh copy of one fixture, and the engine that goes
-// first alternates. checks/G2-perf.sh builds the clients and runs it.
+// first alternates. A suite is one fixture and the workloads that share it.
+// checks/G2-perf.sh builds the clients and runs it.
 package main
 
 import (
@@ -24,6 +25,7 @@ type config struct {
 	reference, candidate string // client binaries
 	out                  string // results, kept
 	scratch              string // databases, removed
+	suite                string // of perf.Suites
 	rounds               int
 }
 
@@ -33,6 +35,7 @@ func main() {
 	flag.StringVar(&c.candidate, "candidate", "", "client built with the Blood driver")
 	flag.StringVar(&c.out, "out", "", "existing directory for raw.jsonl, report.json and table.md")
 	flag.StringVar(&c.scratch, "scratch", "", "existing directory for the databases")
+	flag.StringVar(&c.suite, "suite", "driver", "workloads to run, driver or loops")
 	flag.IntVar(&c.rounds, "rounds", 15, "paired runs of each workload, at least 5")
 	flag.Parse()
 	os.Exit(c.run(os.Stdout, os.Stderr))
@@ -45,7 +48,7 @@ func (c config) run(stdout, stderr io.Writer) int {
 		fmt.Fprintln(stderr, "compare:", err)
 		return 1
 	}
-	r := evaluate(runs)
+	r := evaluate(runs, perf.Suites[c.suite])
 	encoded, err := json.MarshalIndent(r, "", "  ")
 	if err == nil {
 		err = errors.Join(os.WriteFile(filepath.Join(c.out, "report.json"), encoded, 0o644),
@@ -70,8 +73,12 @@ func (c config) run(stdout, stderr io.Writer) int {
 }
 
 func (c config) measure(progress io.Writer) ([]Run, error) {
+	workloads := perf.Suites[c.suite]
+	if len(workloads) == 0 {
+		return nil, fmt.Errorf("no suite %q", c.suite)
+	}
 	fixture := filepath.Join(c.scratch, "fixture.db")
-	if out, err := exec.Command(c.reference, "-mode", "generate", "-db", fixture).CombinedOutput(); err != nil {
+	if out, err := exec.Command(c.reference, "-mode", "generate", "-workload", workloads[0], "-db", fixture).CombinedOutput(); err != nil {
 		return nil, fmt.Errorf("generate: %w\n%s", err, out)
 	}
 	image, err := os.ReadFile(fixture)
@@ -86,7 +93,7 @@ func (c config) measure(progress io.Writer) ([]Run, error) {
 	defer raw.Close()
 	var runs []Run
 	for round := range c.rounds {
-		for i, workload := range perf.Workloads {
+		for i, workload := range workloads {
 			order := []string{perf.Reference, perf.Blood}
 			if (round+i)%2 == 1 {
 				order[0], order[1] = order[1], order[0]

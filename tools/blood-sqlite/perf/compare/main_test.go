@@ -73,20 +73,24 @@ func TestExitStatus(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, c := range []struct {
+		suite    string
 		behavior string
 		rounds   int
 		status   int
 		output   string
 	}{
-		{"fine", 5, 0, "verdict: pass"},
-		{"slow", 5, 1, "verdict: fail"},
-		{"fine", 4, 1, "verdict: inconclusive"},
-		{"crash", 5, 1, "wrong result"},
-		{"corrupt", 5, 1, "stored data read by reference"},
+		{"driver", "fine", 5, 0, "verdict: pass"},
+		{"loops", "fine", 5, 0, "| stream | peak RSS"},
+		{"loops", "slow", 5, 1, "verdict: fail"},
+		{"loop", "fine", 5, 1, "no suite"},
+		{"driver", "slow", 5, 1, "verdict: fail"},
+		{"driver", "fine", 4, 1, "verdict: inconclusive"},
+		{"driver", "crash", 5, 1, "wrong result"},
+		{"driver", "corrupt", 5, 1, "stored data read by reference"},
 	} {
 		dir := t.TempDir()
 		k := config{reference: filepath.Join(dir, "reference"), candidate: filepath.Join(dir, "blood"),
-			out: filepath.Join(dir, "out"), scratch: filepath.Join(dir, "scratch"), rounds: c.rounds}
+			out: filepath.Join(dir, "out"), scratch: filepath.Join(dir, "scratch"), suite: c.suite, rounds: c.rounds}
 		if err := errors.Join(os.Symlink(self, k.reference), os.Symlink(self, k.candidate),
 			os.Mkdir(k.out, 0o700), os.Mkdir(k.scratch, 0o700)); err != nil {
 			t.Fatal(err)
@@ -94,10 +98,10 @@ func TestExitStatus(t *testing.T) {
 		t.Setenv("FAKE_CLIENT", c.behavior)
 		var output strings.Builder
 		if status := k.run(&output, &output); status != c.status || !strings.Contains(output.String(), c.output) {
-			t.Errorf("%s with %d rounds: status %d, want %d and %q\n%s", c.behavior, c.rounds, status, c.status, c.output, output.String())
+			t.Errorf("%s %s with %d rounds: status %d, want %d and %q\n%s", c.suite, c.behavior, c.rounds, status, c.status, c.output, output.String())
 		}
 		_, err := os.Stat(filepath.Join(k.out, "report.json"))
-		if measured := strings.HasPrefix(c.output, "verdict"); measured != (err == nil) || err != nil && !errors.Is(err, fs.ErrNotExist) {
+		if measured := strings.HasPrefix(c.output, "verdict") || strings.HasPrefix(c.output, "|"); measured != (err == nil) || err != nil && !errors.Is(err, fs.ErrNotExist) {
 			t.Errorf("%s: report: %v", c.behavior, err)
 		}
 	}

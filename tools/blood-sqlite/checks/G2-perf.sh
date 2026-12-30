@@ -1,8 +1,15 @@
 #!/usr/bin/env bash
 # Times the Blood driver against the reference driver and fails unless it stays
 # inside the budget of SPEC.md. Takes about ten minutes.
-# Results are kept in .scratch/blood-sqlite/G2/perf-*. Offline.
+#   G2-perf.sh          the driver benchmark of SPEC.md, results in .scratch/blood-sqlite/G2/perf-*
+#   G2-perf.sh loops    the loops of internal/store, results in .scratch/blood-sqlite/A3/perf-*
+# Offline.
 set -euo pipefail
+case "${1-driver}" in
+    driver) suite=driver task=G2 rounds=15 ;;
+    loops) suite=loops task=A3 rounds=5 ;;
+    *) echo 'usage: G2-perf.sh [driver|loops]' >&2; exit 2 ;;
+esac
 cd "$(dirname "$0")/../../.."
 root=$(pwd -P)
 # Timing under emulation proves nothing.
@@ -20,8 +27,8 @@ work=$(mktemp -d)
 work=$(cd "$work" && pwd -P)
 trap 'rm -rf "$work"' EXIT
 mkdir "$work/databases"
-mkdir -p "$root/.scratch/blood-sqlite/G2"
-out=$(mktemp -d "$root/.scratch/blood-sqlite/G2/perf-$(date +%Y%m%d-%H%M%S)-XXXX")
+mkdir -p "$root/.scratch/blood-sqlite/$task"
+out=$(mktemp -d "$root/.scratch/blood-sqlite/$task/perf-$(date +%Y%m%d-%H%M%S)-XXXX")
 
 GOTOOLCHAIN=$(go env GOVERSION)
 export GOTOOLCHAIN GOWORK=off GOFLAGS='-mod=readonly -trimpath -buildvcs=false' GOPROXY=off
@@ -42,12 +49,14 @@ if grep -E '^modernc\.org/' "$work/deps"; then echo 'The candidate links the ref
 {
     date -u +%Y-%m-%dT%H:%M:%SZ
     echo "host: $(uname -srm), $cpu"
+    # A Mac on a nearly empty battery took twice as long, for either engine.
+    if [[ $ext == dylib ]]; then echo "power: $(pmset -g batt | tr -s '\n\t' '  ')"; fi
     go version
     clang --version | head -1
     echo "reference: $(go list -m modernc.org/sqlite)"
     echo "library: $(shasum -a 256 < "$work/blood/lib/libbsqlite_v1.$ext" | cut -d' ' -f1)"
     echo "source: $(git rev-parse HEAD) and $(git --no-optional-locks status --porcelain | wc -l | tr -d ' ') uncommitted paths"
-    echo "command: bash tools/blood-sqlite/checks/G2-perf.sh"
+    echo "command: bash tools/blood-sqlite/checks/G2-perf.sh $suite"
 } | tee "$out/host.txt"
 
 # SPEC.md asks for an idle machine. The builds and tests before this load it, so
@@ -71,7 +80,7 @@ fi
 
 status=0
 "$work/compare" -reference "$work/reference" -candidate "$work/candidate" \
-    -out "$out" -scratch "$work/databases" | tee "$out/verdict.txt" || status=$?
+    -suite "$suite" -rounds "$rounds" -out "$out" -scratch "$work/databases" | tee "$out/verdict.txt" || status=$?
 echo "load at the end: $(load)" | tee -a "$out/host.txt"
 # The benchmark itself keeps one core busy.
 if ! idle 1; then
@@ -83,7 +92,7 @@ echo "results: $out"
 # Without the library the candidate must not work. This also shows that the
 # timed runs called into it.
 mv "$work/blood/lib/libbsqlite_v1.$ext" "$work/hidden"
-if "$work/candidate" -mode generate -db "$work/databases/none.db" > /dev/null 2>"$work/refusal"; then
+if "$work/candidate" -mode generate -workload lookup -db "$work/databases/none.db" > /dev/null 2>"$work/refusal"; then
     echo 'The candidate ran without the Blood library' >&2
     exit 1
 fi
