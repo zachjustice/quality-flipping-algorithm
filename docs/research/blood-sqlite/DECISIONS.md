@@ -417,3 +417,90 @@ ignored bind results remain F9.
 
 Run `bash tools/blood-sqlite/checks/F7.sh` with S2 prerequisites. It runs
 the native statement, conversion and reuse cases and the offline Blood gate.
+
+## F8 • Completion and close
+
+Before F8, closing under a paused UPDATE RETURNING reported success while
+its writer lock stayed held. The orphaned statement could still be stepped,
+and that committed the update. Close now consumes the connection on every
+path. It aborts paused writes, retires each remaining statement, frees the
+locks and then reports SQLITE_BUSY. Idle statements count too, so finalize
+every statement first. A retired handle only accepts finalize, which
+returns the statement's own last error. Handles are still raw pointers.
+Use after finalize or a second close remains undefined until G1.
+
+The bridge keeps its own list of statements in SQLite client data, since
+sqlite3_next_stmt also returns internal FTS5 statements. If code outside
+the bridge still holds a statement or backup on the raw handle, close
+reports BUSY and SQLite frees the connection, with its locks, only when
+that object ends.
+
+Before returning a connection to a pool, check both in_transaction and
+has_active_statements. The first reads SQLite's autocommit state. A failed
+COMMIT leaves it true. A cancelled write can turn it false because SQLite
+rolls back the whole transaction. The second covers paused statements,
+which hold locks outside a transaction too. Reset cached statements are idle.
+
+Use run_write for a prepared write that will be bound again and finish_write
+to finalize it. Both step through DONE, copy changes and rowid before
+cleanup and report the first error. last_rowid belongs to the connection, so
+an ignored insert returns the previous one with zero changes. They accept only
+INSERT, UPDATE and DELETE, and refuse a statement that step already
+finished, without running it again. Without a request, stopping early keeps
+SQLite's behavior. Reset or finalize commits a write paused on a row outside
+a transaction. If completion was requested but rejected, for example by a
+released request ID, the write is rolled back, including any enclosing
+transaction.
+
+A connection runs one write at a time. Overlapping writes could report DONE
+and still disappear, in two ways:
+
+- In autocommit SQLite delays the second write's commit until the first ends.
+  Aborting the first loses both.
+- In a transaction each write can hold a statement savepoint, which SQLite
+  only supports closing last in, first out. Finishing them in another order
+  left a stale savepoint. The next constraint failure rolled back to it, and
+  COMMIT then succeeded without the lost rows. A paused write that failed later
+  could likewise undo a write made after it.
+
+The bridge reads SQLite's own count of active writes and refuses to start
+another until it is zero, on every path and for each statement of a script.
+Transaction state is not enough. After a rollback it says no write is open while
+a paused one still counts, as does a write that failed with BUSY before it
+began. BEGIN, CREATE and DROP are refused too, even where SQLite calls them
+read-only. A deferred BEGIN would leave the paused write uncommitted, and
+conditional trigger DDL can turn into a write when its first step recompiles it.
+Reads, ROLLBACK and ROLLBACK TO still run. SQLite itself refuses COMMIT,
+SAVEPOINT and RELEASE. Drivers must drain or close RETURNING rows before the
+next write. The current QFA callers do, since they all read one row through
+QueryRow.
+
+A rollback does not stop a paused RETURNING write. SQLite kept returning its
+rows, then reported success with a change count for work that was gone. Aborting
+it later rolled back whichever transaction was open by then. So the bridge ends
+paused writes as soon as a rollback has undone them, before the next statement
+of a script. Whichever call ends the handle, including finalize, reports
+SQLITE_ABORT_ROLLBACK (516), or its own argument error if that comes first.
+A rollback hook covers explicit rollbacks and those SQLite starts itself. It
+does not fire for ROLLBACK TO, which is recognized when it succeeds. SQLite
+refuses to open a savepoint under an active write, so ROLLBACK TO always undoes
+all of them. Other C code on the raw handle must not replace the hook, or run
+ROLLBACK TO or start a write while a bridge write is paused. The guard does
+not run for writes made there, so they can overlap and be lost as above. It may
+run ROLLBACK, even followed by BEGIN. The bridge then ends the paused write
+inside the new transaction, so that cleanup must not lower SQLite's savepoint
+count, which ROLLBACK already zeroed. Below zero, the next failed statement
+would keep its partial rows.
+
+SQLite marks DML with changeCntOn but clears it when a schema check fails,
+so record the kind at prepare. Recheck this private field, nVdbeWrite and the
+fields bsq_discard_write touches on upgrades.
+
+Part files have no journal. finish used to publish a file whose transaction
+was still open, without its rows. finish and close_keep now fail with wrapper
+error 1012 in that case. finish removes the part. close_keep leaves it, but
+it may be damaged and must not be reopened.
+
+Run `bash tools/blood-sqlite/checks/F8.sh` with S2 prerequisites. It checks
+locks and stored rows from a second connection, repeats that with SQLite's
+internal assertions enabled, then runs the offline Blood gate.

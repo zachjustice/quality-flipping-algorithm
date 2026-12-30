@@ -119,6 +119,52 @@ int bsq_read_double(sqlite3_stmt *st, int c, double *out) {
   return rc;
 }
 
+// Top-level INSERT, UPDATE and DELETE, including CTE forms. EXPLAIN compiles
+// the same VM without the write. Ask before the first step, since a failed
+// schema check clears this flag.
+int bsq_is_dml(sqlite3_stmt *st) {
+  return ((Vdbe *)st)->changeCntOn && !sqlite3_stmt_isexplain(st);
+}
+
+// The count sqlite3VdbeHalt tests before an autocommit commit. A write
+// paused on a row, or stopped by BUSY before it began, stays in it until reset.
+int bsq_active_writes(sqlite3 *db) { return db->nVdbeWrite; }
+
+// Whether a statement must wait for the active write. Conditional trigger DDL
+// with nothing to do is read-only, but the first step can recompile it into a
+// write.
+// A deferred BEGIN would capture an autocommit write before its commit.
+// SQLite itself refuses COMMIT, SAVEPOINT and RELEASE under a write.
+int bsq_may_write(sqlite3_stmt *st) {
+  if (!sqlite3_stmt_readonly(st)) return 1;
+  int token = bsq_first_token(sqlite3_sql(st));
+  return token == TK_BEGIN || token == TK_CREATE || token == TK_DROP;
+}
+
+// ROLLBACK TO undoes every write still active, since SQLite refuses to open a
+// savepoint under one. Unlike a full rollback it does not call the hook.
+int bsq_is_rollback(sqlite3_stmt *st) {
+  return bsq_first_token(sqlite3_sql(st)) == TK_ROLLBACK;
+}
+
+// Ends an active write whose changes a rollback already undid and returns the
+// error it had stopped on, if any. A failed column read would otherwise roll
+// back the transaction that ROLLBACK TO kept open. Leave changes() alone.
+int bsq_discard_write(sqlite3_stmt *st) {
+  Vdbe *v = (Vdbe *)st;
+  int rc = v->rc, counts = v->changeCntOn;
+  v->rc = SQLITE_OK;
+  v->changeCntOn = 0;
+  // Its statement savepoint is gone too, so reset must not close one by number.
+  // ROLLBACK TO leaves it counted. A full rollback has already zeroed the count,
+  // and going below zero would leave the next statement without a savepoint.
+  if (v->iStatement && v->db->nStatement > 0) --v->db->nStatement;
+  v->iStatement = 0;
+  sqlite3_reset(st);
+  v->changeCntOn = counts;
+  return rc;
+}
+
 // The interrupt target has been withdrawn under the registry lock. Other
 // active statements on this connection can keep SQLite's flag set.
 void bsq_restore_interrupt(sqlite3 *db, int prior) {

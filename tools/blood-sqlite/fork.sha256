@@ -1,11 +1,11 @@
 28056473f5e649bdcf7da4e05fc3db9b582096031878fb027cb393ed570e2393  ./README.md
 5f10958664e03cf5343ebdfb08744906da5ffac322d47ac7a28cca0e8286e8f1  ./bench/ours/main.blood
-42a44eca40e6081bbf447239723adbe0a5e8e8658feec6610fd6d686aaee5c99  ./db.blood
-dfb7e2cfb5266776a1383dd3369dc3d52a92082d748547733af66224aade5b7b  ./db_tests.blood
+20bafbea2abd9c20edf1feb698a7175add5311f087990ae644aef1a31a2658e4  ./db.blood
+7ba4aabc8b0564f1dd504e3f06a8d9a6aaa00b074fe16d7ead8fd41f0480405f  ./db_tests.blood
 7b43bc18eee660d2ae0463abde8755420b6ed3de47e0cb943d2441e1be236502  ./example/main.blood
-4fc8ffbab282510275c135ba4f806ca4c4cec6ea8f8259f1f3c07242a1763d55  ./src/c/db_flat.c
-539bb100e9c4db9c4779abf51a23fa0cbe551b4582aa6e37bab61c3472b16e80  ./src/c/db_request.h
-69f970b6176ecc8e54d9f5f3f62a5104fc9dc16030eaeaa269c4d612784fb96b  ./src/c/db_sqlite.c
+2db2343ecae74b961d2d7aadb121e3f9a615fa8328a5d4fe3c9d005614624ae8  ./src/c/db_flat.c
+9ff059b87f6666f161c1d3f0f32c882cfe408af26743d0be0257ddde0fe8216d  ./src/c/db_request.h
+0f38e1267a760da7f3e7c1d5d9bcaf8aaa1ab5f4f131918d94d294103516aadb  ./src/c/db_sqlite.c
 4f027818b5db716f47fc9a2f8b8d206a7de7f1853f182ea6beeecc0152c177b0  ./vendor/sqlite/README.md
 87497ab605bedd0dbee27a209c1eeff8c89b229b13f921a7efdbb81a13f779fd  ./vendor/sqlite/sqlite3.c
 4ff81af4849acabc76fc8349abb926814395072617ca18e08800abf734ab7612  ./vendor/sqlite/sqlite3.h

@@ -27,5 +27,10 @@ int bsq_pragma_halt(sqlite3_stmt *);
 int bsq_interrupt_row(sqlite3_stmt *);
 void bsq_restore_interrupt(sqlite3 *, int);
 int bsq_read_double(sqlite3_stmt *, int, double *);
+int bsq_is_dml(sqlite3_stmt *);
+int bsq_active_writes(sqlite3 *);
+int bsq_may_write(sqlite3_stmt *);
+int bsq_is_rollback(sqlite3_stmt *);
+int bsq_discard_write(sqlite3_stmt *);
 
 #endif

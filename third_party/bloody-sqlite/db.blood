@@ -42,6 +42,9 @@ extern service DbFlat {
     fn open(path: [u8], mode: u32, mut err: [u8]) -> u64 = "bsq_open"
     fn open_options(path: [u8], mode: u32, wal: u32, sync: u32, fk: u32, busy_ms: u32, mut err: [u8]) -> u64 = "bsq_open_options"
     fn close(h: u64, mut err: [u8]) -> u32 = "bsq_close"
+    fn in_transaction(h: u64) -> u32 = "bsq_in_transaction"
+    fn has_statements(h: u64, active: u32) -> u32 = "bsq_has_statements"
+    fn run_write(id: u64, s: u64, consume: u32, mut result: [i64], mut err: [u8]) -> u32 = "bsq_run_write"
     fn exec(h: u64, sql: [u8], mut err: [u8]) -> u32 = "bsq_exec"
     fn prepare(h: u64, sql: [u8], mut err: [u8]) -> u64 = "bsq_prepare"
     fn finalize(s: u64, mut err: [u8]) -> u32 = "bsq_finalize"
@@ -257,14 +260,27 @@ pub fn Db.reopen_new(path: str) -> Db needs { DbFlat } fails { DbError } {
     Db { handle: open_at(part, PART_MODE)?, path: path.clone(), part }
 }
 
-/// Closes a file made with `open_new` or `reopen_new` without removing its part, so that the next process can add to it.
-pub fn Db.close_keep(move db: Db) needs { DbFlat } fails { DbError } {
-    let Db { handle, .. } = move db
+// A part has no journal, so a write cut off here can leave it damaged. An
+// open transaction also means rows the caller never committed.
+priv fn close_part(h: u64) needs { DbFlat } fails { DbError } {
     let err: [u8; 516] = [0; 516]
-    check_rc(DbFlat.close(handle, mut err), err)?
+    let open = DbFlat.in_transaction(h) != 0
+    check_rc(DbFlat.close(h, mut err), err)?
+    if open { fail wrapper_error(1012, "closed a new file inside a transaction") }
 }
 
-/// Runs every statement of `sql`, with no rows returned.
+/// Closes a file made with `open_new` or `reopen_new` without removing its part, so that the next process can add to it.
+/// Commit and finalize every statement first. After an error the part stays but may be damaged: do not reopen it.
+pub fn Db.close_keep(move db: Db) needs { DbFlat } fails { DbError } {
+    let Db { handle, .. } = move db
+    close_part(handle)?
+}
+
+/// Runs every statement of `sql`, with no rows returned. A connection runs one
+/// write at a time, also in a transaction. While one is paused on a row, any
+/// other write, CREATE, DROP or BEGIN fails with wrapper error 1001. Finish or
+/// reset it first. Reads and rollbacks still run. Statements of a script that
+/// ran before the refused one are not undone.
 pub fn Db.exec(db: Db, sql: str) needs { DbFlat } fails { DbError } {
     exec_h(db.handle, sql)?
 }
@@ -279,8 +295,58 @@ pub fn Db.begin(db: Db) needs { DbFlat } fails { DbError } { exec_h(db.handle, "
 
 pub fn Db.commit(db: Db) needs { DbFlat } fails { DbError } { exec_h(db.handle, "COMMIT")? }
 
-/// Rolls back the open transaction.
+/// Rolls back the open transaction. This ends any write paused on a row. Its
+/// next step, run_write, finish_write, reset or finalize fails with code 516
+/// (SQLITE_ABORT_ROLLBACK). The same goes for ROLLBACK TO and for a rollback
+/// SQLite starts itself.
 pub fn Db.rollback(db: Db) needs { DbFlat } fails { DbError } { exec_h(db.handle, "ROLLBACK")? }
+
+/// True inside an explicit transaction or savepoint. SQLite's own state, so
+/// it stays true after a failed COMMIT and turns false if SQLite rolls the
+/// transaction back after an error or cancellation. Check has_active_statements
+/// too, since a paused statement outside a transaction still holds locks.
+pub fn Db.in_transaction(db: Db) -> bool needs { DbFlat } { DbFlat.in_transaction(db.handle) != 0 }
+
+/// True while any statement is not finalized. Close then reports SQLITE_BUSY.
+pub fn Db.has_statements(db: Db) -> bool needs { DbFlat } { DbFlat.has_statements(db.handle, 0) != 0 }
+
+/// True while a statement is stopped before its end, on a row or by a failure
+/// SQLite can resume. Reset or finalize it before another caller borrows the
+/// connection. Statements that are new, done or reset do not count.
+pub fn Db.has_active_statements(db: Db) -> bool needs { DbFlat } { DbFlat.has_statements(db.handle, 1) != 0 }
+
+/// last_rowid belongs to the connection. An insert that added no row
+/// leaves it at the previous insert.
+pub struct WriteResult { changes: u64, last_rowid: i64 }
+
+priv fn run_write_h(id: u64, s: u64, consume: u32) -> WriteResult needs { DbFlat } fails { DbError } {
+    let err: [u8; 516] = [0; 516]
+    let result: [i64; 2] = [0; 2]
+    check_rc(DbFlat.run_write(id, s, consume, mut result, mut err), err)?
+    WriteResult { changes: result[0].to_u64(), last_rowid: result[1] }
+}
+
+/// Runs a bound INSERT, UPDATE or DELETE to completion, discarding any rows
+/// not yet read, and resets it for the next bind. Success means it completed,
+/// and outside a transaction that it committed. On any error it is reset too.
+/// A paused write that was rolled back fails with code 516, see Db.rollback.
+/// Not for a statement that step already finished.
+pub fn Stmt.run_write(s: Stmt) -> WriteResult needs { DbFlat } fails { DbError } {
+    run_write_h(0, s.handle, 0)?
+}
+pub fn Request.run_write(r: Request, s: Stmt) -> WriteResult needs { DbFlat } fails { DbError } {
+    run_write_h(r.id, s.handle, 0)?
+}
+
+/// The same, but finalizes the statement on every path.
+pub fn Stmt.finish_write(move s: Stmt) -> WriteResult needs { DbFlat } fails { DbError } {
+    let Stmt { handle } = move s
+    run_write_h(0, handle, 1)?
+}
+pub fn Request.finish_write(r: Request, move s: Stmt) -> WriteResult needs { DbFlat } fails { DbError } {
+    let Stmt { handle } = move s
+    run_write_h(r.id, handle, 1)?
+}
 
 /// The rows changed by the last INSERT, UPDATE or DELETE on this connection; a SELECT does not change the count.
 pub fn Db.changes(db: Db) -> u64 needs { DbFlat } { DbFlat.changes(db.handle) }
@@ -351,7 +417,7 @@ pub fn Stmt.step(s: Stmt) -> bool needs { DbFlat } fails { DbError } {
 }
 
 /// Reset before executing again. Clears bindings even when reporting
-/// an earlier step error.
+/// an earlier step error or a rollback of the paused write.
 pub fn Stmt.reset(s: Stmt) needs { DbFlat } fails { DbError } {
     let err: [u8; 516] = [0; 516]
     check_rc(DbFlat.reset(s.handle, mut err), err)?
@@ -397,7 +463,8 @@ pub fn Stmt.column_text(s: Stmt, c: u32) -> str needs { DbFlat } fails { DbError
 /// A text or blob column, copied.
 pub fn Stmt.column_bytes(s: Stmt, c: u32) -> Vec<u8> needs { DbFlat } fails { DbError } { column_vec(s.handle, c)? }
 
-/// Releases the statement. Its last error, if any, is reported.
+/// Releases the statement. Its last error, if any, is reported, including
+/// a rollback of the paused write.
 pub fn Stmt.finalize(move s: Stmt) needs { DbFlat } fails { DbError } {
     let Stmt { handle } = move s
     let err: [u8; 516] = [0; 516]
@@ -453,7 +520,10 @@ priv fn discard_part(part: str) needs { std.sys.Fs } {
     let _ = try { std.sys.Fs.remove(part.clone())?; true } catch { std.sys.IoError { .. } => false }
 }
 
-/// Closes the database. A new file that was not finished is removed with its part.
+/// Closes the database and rolls back an open transaction. Finalize every
+/// statement first. Otherwise this rolls back their unfinished writes, still
+/// closes and fails with SQLITE_BUSY. The statements then only accept finalize.
+/// A new file that was not finished is removed with its part.
 pub fn Db.close(move db: Db) needs { DbFlat, std.sys.Fs } fails { DbError, std.sys.IoError } {
     let Db { handle, part, .. } = move db
     let err: [u8; 516] = [0; 516]
@@ -474,7 +544,7 @@ pub fn Db.check_text(db: Db) -> str needs { DbFlat } {
     text
 }
 
-/// Ends a file made with `open_new`: closes it, checks what is on disk (`PRAGMA quick_check`, on a new connection, so
+/// Ends a file made with `open_new` after its last commit: closes it, checks what is on disk (`PRAGMA quick_check`, on a new connection, so
 /// the check sees the file and not a schema the writer had in memory), and renames it over the final name. A file that
 /// fails the check is removed and the error says why. Other kinds of database are refused: close them. A caller may
 /// pass `false` for `check` only when the part is a copy of a file that was checked, and only the caller's own rows
@@ -486,10 +556,11 @@ pub fn Db.finish(move db: Db, check: bool = true) needs { DbFlat, std.sys.Clock,
         let _ = DbFlat.close(handle, mut err)
         fail wrapper_error(1004, "finish is for a file made with Db.open_new; close this one")
     }
-    let rc = DbFlat.close(handle, mut err)
-    if rc != 0 {
-        discard_part(part)
-        check_rc(rc, err)?
+    try { close_part(handle)? } catch {
+        DbError { code, text } => {
+            discard_part(part)
+            fail DbError { code, text }
+        },
     }
     if check {
         let (code, text) = verdict_of(part)

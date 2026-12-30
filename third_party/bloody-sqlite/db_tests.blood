@@ -923,3 +923,122 @@ test "abandoning a prepared synchronous change preserves FULL until a live assig
         assert first_text(db, "PRAGMA synchronous")? == "1"
     }
 }
+
+test "a write drains its rows and reports its own result" {
+    provide { DbFlat, std.sys.Host } {
+        let t = std.test.TempDir.with_prefix("db")?
+        defer std.test.TempDir.close(move t)?
+        let db = Db.open_edit("${std.test.TempDir.path(t)}/result.db")?
+        defer db.close()?
+        db.exec("CREATE TABLE item(id INTEGER PRIMARY KEY, v)")?
+        let first = db.prepare("INSERT INTO item VALUES(7,10),(9,20) RETURNING v")?.finish_write()?
+        db.exec("INSERT INTO item VALUES(12,40)")?
+        assert first.changes == 2 && first.last_rowid == 9
+        assert !db.has_statements()
+
+        let r = Request.start(60000)?
+        defer r.release()
+        let update = r.prepare(db, "UPDATE item SET v=v+1 RETURNING v")?
+        let row = try { r.step(update)? } catch { DbError { .. } => false }
+        let paused = db.has_active_statements() && !db.in_transaction()
+        let second = try { db.exec("INSERT INTO item VALUES(13,50)")?; 0 } catch { DbError { code, .. } => wrapper_code(code) }
+        let all = r.finish_write(move update)?
+        assert row && paused && second == 1001 && all.changes == 3 && !db.has_statements()
+
+        // The same statement runs again, with and without a request.
+        let insert = db.prepare("INSERT INTO item VALUES(?1,0)")?
+        defer insert.finalize()?
+        insert.bind_i64(1, 20)?
+        assert insert.run_write()?.last_rowid == 20
+        let unbound = try { let _ = insert.run_write()?; 0 } catch { DbError { code, .. } => wrapper_code(code) }
+        assert unbound == 1002
+        insert.bind_i64(1, 21)?
+        assert r.run_write(insert)?.last_rowid == 21
+        assert db.has_statements() && !db.has_active_statements()
+        assert count_rows(db, "item WHERE v IN (0,11,21,41)")? == 5
+    }
+}
+
+test "a failed commit leaves the transaction open until rollback" {
+    provide { DbFlat, std.sys.Host } {
+        let t = std.test.TempDir.with_prefix("db")?
+        defer std.test.TempDir.close(move t)?
+        let db = Db.open_edit("${std.test.TempDir.path(t)}/deferred.db")?
+        defer db.close()?
+        db.exec("CREATE TABLE p(id PRIMARY KEY); CREATE TABLE c(v REFERENCES p(id) DEFERRABLE INITIALLY DEFERRED)")?
+        assert !db.in_transaction()
+        db.begin()?
+        let result = db.prepare("INSERT INTO c VALUES(4)")?.finish_write()?
+        let commit = try { db.commit()?; 0 } catch { DbError { code, .. } => code }
+        assert result.changes == 1 && commit == 787 && db.in_transaction()
+        db.rollback()?
+        assert !db.in_transaction()
+        let alone = try { let _ = db.prepare("INSERT INTO c VALUES(4) RETURNING v")?.finish_write()?; 0 } catch {
+            DbError { code, .. } => code
+        }
+        assert alone == 787 && !db.has_statements() && count_rows(db, "c")? == 0
+    }
+}
+
+test "a write rolled back while paused fails and leaves later writes alone" {
+    provide { DbFlat, std.sys.Host } {
+        let t = std.test.TempDir.with_prefix("db")?
+        defer std.test.TempDir.close(move t)?
+        let path = "${std.test.TempDir.path(t)}/undone.db"
+        let db = Db.open_edit(path)?
+        defer db.close()?
+        let peer = Db.open_edit(path)?
+        defer peer.close()?
+        db.exec("CREATE TABLE item(v); INSERT INTO item VALUES(7); BEGIN")?
+        let s = db.prepare("UPDATE item SET v=8 RETURNING v")?
+        let row = try { s.step()? } catch { DbError { .. } => false }
+        let later = try { db.exec("ROLLBACK; INSERT INTO item VALUES(9)")?; true } catch { DbError { .. } => false }
+        let active = db.has_active_statements()
+        let stale = try { let _ = s.finish_write()?; 0 } catch { DbError { code, .. } => code }
+        assert row && later && !active && stale == 516
+        assert count_rows(peer, "item WHERE v IN (7,9)")? == 2 && count_rows(peer, "item")? == 2
+    }
+}
+
+test "closing under a paused write fails, rolls it back and frees the lock" {
+    provide { DbFlat, std.sys.Host } {
+        let t = std.test.TempDir.with_prefix("db")?
+        defer std.test.TempDir.close(move t)?
+        let path = "${std.test.TempDir.path(t)}/close.db"
+        let peer = Db.open_edit(path)?
+        defer peer.close()?
+        peer.exec("CREATE TABLE item(v); INSERT INTO item VALUES(7)")?
+        let db = Db.open_edit(path)?
+        let s = try { db.prepare("UPDATE item SET v=8 RETURNING v")? } catch {
+            DbError { code, text } => {
+                db.close()?
+                fail DbError { code, text }
+            },
+        }
+        let row = try { s.step()? } catch { DbError { .. } => false }
+        let closed = try { db.close()?; 0 } catch { DbError { code, .. } => code, std.sys.IoError { .. } => 1 }
+        let again = try { let _ = s.step()?; 0 } catch { DbError { code, .. } => wrapper_code(code) }
+        let ended = try { s.finalize()?; 0 } catch { DbError { code, .. } => code }
+        assert row && closed == 5 && again == 1001 && ended == 9
+        peer.exec("BEGIN IMMEDIATE; ROLLBACK")?
+        assert count_rows(peer, "item WHERE v=7")? == 1
+    }
+}
+
+test "a new file closed inside a transaction is not reported as finished" {
+    provide { DbFlat, std.sys.Host } {
+        let t = std.test.TempDir.with_prefix("db")?
+        defer std.test.TempDir.close(move t)?
+        let final = "${std.test.TempDir.path(t)}/out.db"
+        let sql = "CREATE TABLE n(v); BEGIN; INSERT INTO n VALUES(1)"
+        let db = Db.open_new(final)?
+        let made = try { db.exec(sql)?; true } catch { DbError { .. } => false }
+        let out = try { db.finish()?; 0 } catch { DbError { code, .. } => wrapper_code(code), std.sys.IoError { .. } => 1 }
+        assert made && out == 1012
+        assert present(final) == "no" && present("$final.part") == "no"
+        let kept = Db.open_new(final)?
+        let begun = try { kept.exec(sql)?; true } catch { DbError { .. } => false }
+        let keep = try { kept.close_keep()?; 0 } catch { DbError { code, .. } => wrapper_code(code) }
+        assert begun && keep == 1012
+    }
+}

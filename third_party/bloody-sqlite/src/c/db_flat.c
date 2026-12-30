@@ -636,11 +636,11 @@ uint64_t bsq_open(const uint8_t *path, size_t pn, uint32_t mode, uint8_t *error,
                           mode != BSQ_PART, 5000, error, cap);
 }
 
-uint32_t bsq_close(uint64_t h, uint8_t *error, size_t cap) {
-  ErrorOut err = {error, cap};
-  int rc = sqlite3_close_v2((sqlite3 *)(uintptr_t)h);
-  if (h && rc == SQLITE_OK) connection_closed();
-  return rc == SQLITE_OK ? 0 : fail_db(err, NULL, rc);
+// An explicit transaction or savepoint. SQLite can end one by itself after
+// some errors, so ask instead of tracking BEGIN and COMMIT. A paused
+// autocommit statement can hold locks while this is zero.
+uint32_t bsq_in_transaction(uint64_t h) {
+  return !sqlite3_get_autocommit((sqlite3 *)(uintptr_t)h);
 }
 
 // The tokenizer needs a terminator beyond the caller's bounded slice.
@@ -650,19 +650,6 @@ static uint32_t copy_sql(ErrorOut err, const uint8_t *sql, size_t n, char **out)
     return fail_code(err, BSQ_BAD_ARG, "invalid SQL text");
   *out = cstring(sql, n);
   return *out ? 0 : fail_code(err, BSQ_NO_MEMORY, "out of memory");
-}
-
-// Runs every statement of the text. No rows are returned.
-uint32_t bsq_exec(uint64_t h, const uint8_t *sql, size_t n, uint8_t *error, size_t cap) {
-  ErrorOut err = {error, cap};
-  sqlite3 *db = (sqlite3 *)(uintptr_t)h;
-  LOCK_DB(db);
-  char *s;
-  uint32_t failure = copy_sql(err, sql, n, &s);
-  if (failure) return failure;
-  int rc = sqlite3_exec(db, s, NULL, NULL, NULL);
-  free(s);
-  return rc == SQLITE_OK ? 0 : fail_db(err, db, rc);
 }
 
 static sqlite3_stmt *prepare_one(ErrorOut err, sqlite3 *db, const uint8_t *sql, size_t n) {
@@ -688,25 +675,94 @@ static sqlite3_stmt *prepare_one(ErrorOut err, sqlite3 *db, const uint8_t *sql, 
 
 // SQLite represents an omitted argument as NULL and automatically resets
 // completed VMs. Require explicit bindings and reset at the bridge boundary.
-typedef enum { ST_READY, ST_ROW, ST_FINISHED } StatementPhase;
-typedef struct {
-  sqlite3_stmt *vm;
+// UNDONE is a write that a rollback ended while it was paused on a row.
+typedef enum { ST_READY, ST_ROW, ST_FINISHED, ST_UNDONE } StatementPhase;
+typedef struct Statement {
+  struct Connection *owner;
+  struct Statement *next, **link; // siblings on the same connection
+  sqlite3_stmt *vm;               // NULL once close has retired it
+  int rc, dml;                    // rc is a last error the VM no longer holds
   StatementPhase phase;
   uint32_t slots, missing;
   uint8_t bound[];
 } Statement;
 
+// Only statements handed to a caller. SQLite's own list also holds internal
+// ones such as FTS5 cursors.
+typedef struct Connection {
+  Statement *statements;
+  int rolled_back; // since the last end_undone_writes
+} Connection;
+
 static Statement *statement(uint64_t handle) { return (Statement *)(uintptr_t)handle; }
 
+static Connection *connection(sqlite3 *db) {
+  return sqlite3_get_clientdata(db, "bloody_sqlite.connection");
+}
+
+static void unlink_statement(Statement *s) {
+  *s->link = s->next;
+  if (s->next) s->next->link = s->link;
+}
+
+// Runs inside SQLite, where statements cannot be reset yet.
+static void on_rollback(void *arg) { ((Connection *)arg)->rolled_back = 1; }
+
+// After a rollback SQLite still lets a paused write return its rows and report
+// DONE, and defers later commits until it ends. End it before anything else
+// starts, so that no later transaction can be mistaken for its own. This
+// replaces the connection's error, so copy diagnostics first.
+static void end_undone_writes(Connection *c) {
+  if (!c || !c->rolled_back) return;
+  for (Statement *s = c->statements; s; s = s->next) {
+    if (!sqlite3_stmt_busy(s->vm) || sqlite3_stmt_readonly(s->vm)) continue;
+    int rc = bsq_discard_write(s->vm);
+    if (s->phase == ST_ROW) {
+      s->phase = ST_UNDONE;
+      rc = SQLITE_ABORT_ROLLBACK;
+    }
+    s->rc = rc;
+  }
+  c->rolled_back = 0;
+}
+
+// One write at a time. In autocommit SQLite would not commit a second one
+// until the first ends. In a transaction each may hold a statement savepoint,
+// and SQLite only supports closing those last in, first out. Either way a write
+// that reported DONE could vanish later. Call after end_undone_writes, before
+// the first step.
+static uint32_t check_active_write(sqlite3_stmt *st, ErrorOut err) {
+  if (!bsq_active_writes(sqlite3_db_handle(st)) || !bsq_may_write(st)) return 0;
+  return fail_code(err, BSQ_BAD_ARG, "finish or reset the unfinished write first");
+}
+
+static uint32_t retired(ErrorOut err) {
+  return fail_code(err, BSQ_BAD_ARG, "the statement's connection was closed");
+}
+
 static uint64_t own_statement(sqlite3_stmt *vm, ErrorOut err) {
+  sqlite3 *db = sqlite3_db_handle(vm);
+  Connection *c = connection(db);
+  if (!c) {
+    c = calloc(1, sizeof *c);
+    // SQLite frees c itself if it cannot register it.
+    if (c && sqlite3_set_clientdata(db, "bloody_sqlite.connection", c, free)) c = NULL;
+    if (c) sqlite3_rollback_hook(db, on_rollback, c);
+  }
   uint32_t slots = sqlite3_bind_parameter_count(vm);
-  Statement *s = calloc(1, sizeof *s + slots);
+  Statement *s = c ? calloc(1, sizeof *s + slots) : NULL;
   if (!s) {
     sqlite3_finalize(vm);
     fail_code(err, BSQ_NO_MEMORY, "cannot allocate statement");
     return 0;
   }
+  s->owner = c;
+  s->link = &c->statements;
+  s->next = c->statements;
+  if (s->next) s->next->link = &s->next;
+  c->statements = s;
   s->vm = vm;
+  s->dml = bsq_is_dml(vm);
   s->slots = s->missing = slots;
   return (uint64_t)(uintptr_t)s;
 }
@@ -725,18 +781,35 @@ uint64_t bsq_changes(uint64_t h) { return (uint64_t)sqlite3_changes64((sqlite3 *
 // The rowid of the last row inserted on this connection.
 int64_t bsq_last_rowid(uint64_t h) { return (int64_t)sqlite3_last_insert_rowid((sqlite3 *)(uintptr_t)h); }
 
-// Releases the statement. Its last error, if any, is returned.
+// Any statement not yet finalized, or with active set, only those stopped
+// before DONE. Those can hold a read snapshot, the writer lock or an
+// uncommitted write. A cached statement that was reset is not active.
+uint32_t bsq_has_statements(uint64_t h, uint32_t active) {
+  Connection *c = connection((sqlite3 *)(uintptr_t)h);
+  end_undone_writes(c);
+  for (Statement *s = c ? c->statements : NULL; s; s = s->next)
+    if (!active || sqlite3_stmt_busy(s->vm)) return 1;
+  return 0;
+}
+
+// Releases the statement. Its last error, if any, is returned, even when
+// close has already retired it.
 uint32_t bsq_finalize(uint64_t handle, uint8_t *error, size_t cap) {
   ErrorOut err = {error, cap};
   Statement *s = statement(handle);
-  // close_v2 can leave a zombie whose mutex is destroyed by finalize.
-  // Collect the statement diagnostic while its parent is still alive.
-  int prior = sqlite3_reset(s->vm);
-  if (prior != SQLITE_OK) fail_db(err, sqlite3_db_handle(s->vm), prior);
-  int rc = sqlite3_finalize(s->vm);
+  if (!s->vm) {
+    int rc = s->rc;
+    free(s);
+    return rc == SQLITE_OK ? 0 : fail_db(err, NULL, rc);
+  }
+  sqlite3 *db = sqlite3_db_handle(s->vm);
+  LOCK_DB(db);
+  end_undone_writes(s->owner);
+  unlink_statement(s);
+  int prior = s->rc, rc = sqlite3_finalize(s->vm);
   free(s);
-  if (prior != SQLITE_OK) return prior;
-  return rc == SQLITE_OK ? 0 : fail_db(err, NULL, rc);
+  if (prior) return fail_db(err, NULL, prior);
+  return rc == SQLITE_OK ? 0 : fail_db(err, db, rc);
 }
 
 // The highest slot number, which counts gaps before numbered parameters.
@@ -752,6 +825,7 @@ static uint32_t clear_bindings(Statement *s, ErrorOut err) {
 uint32_t bsq_clear_bindings(uint64_t handle, uint8_t *error, size_t cap) {
   ErrorOut err = {error, cap};
   Statement *s = statement(handle);
+  if (!s->vm) return retired(err);
   LOCK_DB(sqlite3_db_handle(s->vm));
   if (s->phase != ST_READY) return fail_code(err, BSQ_BAD_ARG, "reset before clearing bindings");
   return clear_bindings(s, err);
@@ -761,23 +835,40 @@ uint32_t bsq_clear_bindings(uint64_t handle, uint8_t *error, size_t cap) {
 uint32_t bsq_reset(uint64_t handle, uint8_t *error, size_t cap) {
   ErrorOut err = {error, cap};
   Statement *s = statement(handle);
+  if (!s->vm) return retired(err);
   sqlite3 *db = sqlite3_db_handle(s->vm);
   LOCK_DB(db);
-  int rc = sqlite3_reset(s->vm);
-  if (rc) fail_db(err, db, rc);
+  end_undone_writes(s->owner);
+  int prior = s->rc, rc = sqlite3_reset(s->vm);
+  if (prior) rc = prior;
+  if (rc) fail_db(err, prior ? NULL : db, rc);
+  s->rc = 0;
   s->phase = ST_READY;
   uint32_t cleared = clear_bindings(s, rc ? (ErrorOut){0} : err);
   return rc ? (uint32_t)rc : cleared;
 }
 
 static uint32_t check_step(Statement *s, ErrorOut err) {
+  end_undone_writes(s->owner);
+  if (s->phase == ST_UNDONE) {
+    s->phase = ST_FINISHED;
+    return fail_db(err, NULL, s->rc);
+  }
   if (s->phase == ST_FINISHED) return fail_code(err, BSQ_BAD_ARG, "reset before stepping again");
   if (s->missing) return fail_code(err, BSQ_BAD_SHAPE, "missing statement argument");
-  return 0;
+  return s->phase == ST_READY ? check_active_write(s->vm, err) : 0;
 }
 
+// Call before the finished statement is reset or finalized.
+static void note_rollback(Connection *c, sqlite3_stmt *st) {
+  if (c && bsq_active_writes(sqlite3_db_handle(st)) && bsq_is_rollback(st)) c->rolled_back = 1;
+}
+
+// Call once diagnostics are copied.
 static uint32_t step_result(Statement *s, uint32_t rc) {
   s->phase = rc == SQLITE_ROW ? ST_ROW : ST_FINISHED;
+  if (rc == SQLITE_DONE) note_rollback(s->owner, s->vm);
+  end_undone_writes(s->owner);
   return rc;
 }
 
@@ -785,6 +876,7 @@ static uint32_t step_result(Statement *s, uint32_t rc) {
 uint32_t bsq_step(uint64_t handle, uint8_t *error, size_t cap) {
   ErrorOut err = {error, cap};
   Statement *s = statement(handle);
+  if (!s->vm) return retired(err);
   sqlite3 *db = sqlite3_db_handle(s->vm);
   LOCK_DB(db);
   uint32_t failure = check_step(s, err);
@@ -826,6 +918,47 @@ static int cancel_step(sqlite3_stmt *st) {
   return SQLITE_INTERRUPT;
 }
 
+// Reset or finalize would commit a write paused on a RETURNING row. Abort it
+// first when the caller never saw it complete.
+static void abort_paused_write(Statement *s) {
+  end_undone_writes(s->owner);
+  if (s->phase == ST_ROW && s->dml) {
+    LOCK_DB(sqlite3_db_handle(s->vm));
+    step_result(s, cancel_step(s->vm));
+  }
+}
+
+// Consumes the connection, even on failure. sqlite3_close_v2 alone reports
+// success and leaves its locks to the last live statement, which could still
+// commit. Retire those here so nothing outlives the connection, and report
+// BUSY. The caller must still finalize each handle to free it.
+uint32_t bsq_close(uint64_t h, uint8_t *error, size_t cap) {
+  ErrorOut err = {error, cap};
+  sqlite3 *db = (sqlite3 *)(uintptr_t)h;
+  if (!db) return 0;
+  Connection *c = connection(db);
+  int live = c && c->statements;
+  while (c && c->statements) {
+    Statement *s = c->statements;
+    abort_paused_write(s);
+    unlink_statement(s);
+    int rc = sqlite3_finalize(s->vm);
+    if (!s->rc) s->rc = rc;
+    s->vm = NULL;
+  }
+  // SQLite frees c before its own final rollback.
+  sqlite3_rollback_hook(db, NULL, NULL);
+  int rc = sqlite3_close(db);
+  if (rc == SQLITE_BUSY) {
+    // A statement or backup made outside this bridge still holds the handle.
+    live = 1;
+    rc = sqlite3_close_v2(db);
+  }
+  if (rc != SQLITE_OK) return fail_db(err, NULL, rc);
+  connection_closed();
+  return live ? fail_code(err, SQLITE_BUSY, "closed with unfinished statements") : 0;
+}
+
 static uint32_t step_request(Scope *s, sqlite3_stmt *st) {
   // Only a final halt remains after an acknowledged PRAGMA row. The timer
   // must not turn this completed operation into a failed one.
@@ -865,6 +998,8 @@ static uint32_t finish_request(Scope *s, ErrorOut err, uint32_t rc) {
   int success = rc == SQLITE_OK || rc == SQLITE_DONE || rc == SQLITE_ROW;
   if (rc == BSQ_SESSION) {
     result = fail_code(err, rc, "cannot start request timer");
+  } else if (rc == BSQ_BAD_ARG) {
+    // run_script has already described its refusal.
   } else if (rc == SQLITE_INTERRUPT && s->wait_result == SQLITE_BUSY) {
     // The session limit won, then interruption aborted passive backfill.
     // SQLite produced no checkpoint row. Report the earlier contention.
@@ -884,6 +1019,10 @@ uint32_t bsq_step_request(uint64_t id, uint64_t handle, uint8_t *error, size_t c
   uint32_t failure = pin(id, err, &r);
   if (failure) return failure;
   Statement *stmt = statement(handle);
+  if (!stmt->vm) {
+    unpin(r);
+    return retired(err);
+  }
   sqlite3 *db = sqlite3_db_handle(stmt->vm);
   LOCK_DB(db);
   failure = check_step(stmt, err);
@@ -894,6 +1033,43 @@ uint32_t bsq_step_request(uint64_t id, uint64_t handle, uint8_t *error, size_t c
   Scope s;
   attach(&s, r, db);
   return step_result(stmt, finish_request(&s, err, step_request(&s, stmt->vm)));
+}
+
+// Runs a write that has not started or is paused on a row through DONE.
+// result gets its change count and the connection's last insert rowid, read
+// before cleanup and only stored on success. consume finalizes the statement,
+// otherwise reset leaves it ready to bind again. Both happen on every path. id 0
+// runs without a request.
+uint32_t bsq_run_write(uint64_t id, uint64_t handle, uint32_t consume, int64_t *result, size_t count,
+                       uint8_t *error, size_t cap) {
+  ErrorOut err = {error, cap};
+  Statement *s = statement(handle);
+  int64_t done[2] = {0, 0};
+  uint32_t rc;
+  if (!s->vm) {
+    rc = retired(err);
+  } else if (!s->dml || !result || count != 2) {
+    rc = fail_code(err, BSQ_BAD_ARG, "expected INSERT, UPDATE or DELETE");
+  } else {
+    do {
+      rc = id ? bsq_step_request(id, handle, error, cap) : bsq_step(handle, error, cap);
+    } while (rc == SQLITE_ROW);
+    if (rc == SQLITE_DONE) {
+      sqlite3 *db = sqlite3_db_handle(s->vm);
+      done[0] = sqlite3_changes64(db);
+      done[1] = sqlite3_last_insert_rowid(db);
+      rc = 0;
+    } else {
+      // A rejected request never resumed the statement.
+      abort_paused_write(s);
+    }
+  }
+  // Keep the first error.
+  uint8_t *out = rc ? NULL : error;
+  uint32_t cleanup = consume ? bsq_finalize(handle, out, cap) : bsq_reset(handle, out, cap);
+  if (!rc) rc = cleanup;
+  if (!rc) memcpy(result, done, sizeof done);
+  return rc;
 }
 
 uint64_t bsq_prepare_request(uint64_t id, uint64_t h, const uint8_t *sql, size_t n,
@@ -928,6 +1104,54 @@ uint64_t bsq_prepare_request(uint64_t id, uint64_t h, const uint8_t *sql, size_t
   return st;
 }
 
+// s is NULL without a request. SQLite's own error is left on the connection.
+static uint32_t run_script(sqlite3 *db, Scope *s, const char *p, ErrorOut err) {
+  uint32_t rc = SQLITE_OK;
+  // Don't prepare an empty tail. An interrupt during tokenization after
+  // the last commit must not turn that commit into a failed script.
+  while (!rc && bsq_first_token(p)) {
+    if (s) s->settings.kind = 0; // Never undo a completed prefix of the script.
+    end_undone_writes(connection(db)); // The script itself can roll back.
+    if (s) rc = enter_sql(s);
+    if (rc) break;
+    sqlite3_stmt *st = NULL;
+    const char *tail;
+    rc = sqlite3_prepare_v2(db, p, -1, &st, &tail);
+    if (s) leave_sql(s);
+    if (rc) break;
+    p = tail;
+    if (!st) continue;
+    rc = check_active_write(st, err);
+    if (rc) {
+      sqlite3_finalize(st);
+      break;
+    }
+    if (s) s->busy_ms = bsq_busy_scope(db, wait_busy, s);
+    do {
+      rc = s ? step_request(s, st) : (uint32_t)sqlite3_step(st);
+    } while (rc == SQLITE_ROW);
+    if (rc == SQLITE_DONE) note_rollback(connection(db), st);
+    int finish = sqlite3_finalize(st);
+    if (rc == SQLITE_DONE) rc = finish;
+  }
+  return rc;
+}
+
+// Runs every statement of the text. No rows are returned.
+uint32_t bsq_exec(uint64_t h, const uint8_t *sql, size_t n, uint8_t *error, size_t cap) {
+  ErrorOut err = {error, cap};
+  sqlite3 *db = (sqlite3 *)(uintptr_t)h;
+  LOCK_DB(db);
+  char *script;
+  uint32_t rc = copy_sql(err, sql, n, &script);
+  if (rc) return rc;
+  rc = run_script(db, NULL, script, err);
+  free(script);
+  if (rc && rc != BSQ_BAD_ARG) fail_db(err, db, rc);
+  end_undone_writes(connection(db));
+  return rc;
+}
+
 // Check between statements too. Short statements can finish without a
 // progress callback, and PRAGMA busy_timeout can replace the busy handler.
 uint32_t bsq_exec_request(uint64_t id, uint64_t h, const uint8_t *sql, size_t n,
@@ -936,41 +1160,21 @@ uint32_t bsq_exec_request(uint64_t id, uint64_t h, const uint8_t *sql, size_t n,
   Request *r;
   uint32_t failure = pin_live(id, err, &r);
   if (failure) return failure;
+  sqlite3 *db = (sqlite3 *)(uintptr_t)h;
+  LOCK_DB(db);
   char *script;
   failure = copy_sql(err, sql, n, &script);
   if (failure) {
     unpin(r);
     return failure;
   }
-  sqlite3 *db = (sqlite3 *)(uintptr_t)h;
-  LOCK_DB(db);
   Scope s;
   attach(&s, r, db);
-  const char *p = script;
-  uint32_t rc = SQLITE_OK;
-  // Don't prepare an empty tail. An interrupt during tokenization after
-  // the last commit must not turn that commit into a failed script.
-  while (bsq_first_token(p)) {
-    s.settings.kind = 0; // Never undo a completed prefix of the script.
-    rc = enter_sql(&s);
-    if (rc) break;
-    sqlite3_stmt *st = NULL;
-    const char *tail;
-    rc = sqlite3_prepare_v2(db, p, -1, &st, &tail);
-    leave_sql(&s);
-    if (rc) break;
-    p = tail;
-    if (!st) continue;
-    s.busy_ms = bsq_busy_scope(db, wait_busy, &s);
-    do {
-      rc = step_request(&s, st);
-    } while (rc == SQLITE_ROW);
-    int finish = sqlite3_finalize(st);
-    if (rc == SQLITE_DONE) rc = finish;
-    if (rc) break;
-  }
+  uint32_t rc = run_script(db, &s, script, err);
   free(script);
-  return finish_request(&s, err, rc);
+  rc = finish_request(&s, err, rc);
+  end_undone_writes(connection(db));
+  return rc;
 }
 
 // Invalidate the slot before rebinding it so a failed replacement cannot
@@ -994,8 +1198,9 @@ static uint32_t end_bind(Statement *s, uint32_t i, ErrorOut err, int rc) {
 
 uint32_t bsq_bind_null(uint64_t handle, uint32_t i, uint8_t *error, size_t cap) {
   Statement *s = statement(handle);
-  LOCK_DB(sqlite3_db_handle(s->vm));
   ErrorOut err = {error, cap};
+  if (!s->vm) return retired(err);
+  LOCK_DB(sqlite3_db_handle(s->vm));
   uint32_t failure = begin_bind(s, i, err);
   if (failure) return failure;
   return end_bind(s, i, err, sqlite3_bind_null(s->vm, (int)i));
@@ -1003,8 +1208,9 @@ uint32_t bsq_bind_null(uint64_t handle, uint32_t i, uint8_t *error, size_t cap) 
 
 uint32_t bsq_bind_i64(uint64_t handle, uint32_t i, int64_t v, uint8_t *error, size_t cap) {
   Statement *s = statement(handle);
-  LOCK_DB(sqlite3_db_handle(s->vm));
   ErrorOut err = {error, cap};
+  if (!s->vm) return retired(err);
+  LOCK_DB(sqlite3_db_handle(s->vm));
   uint32_t failure = begin_bind(s, i, err);
   if (failure) return failure;
   return end_bind(s, i, err, sqlite3_bind_int64(s->vm, (int)i, v));
@@ -1012,8 +1218,9 @@ uint32_t bsq_bind_i64(uint64_t handle, uint32_t i, int64_t v, uint8_t *error, si
 
 uint32_t bsq_bind_f64(uint64_t handle, uint32_t i, double v, uint8_t *error, size_t cap) {
   Statement *s = statement(handle);
-  LOCK_DB(sqlite3_db_handle(s->vm));
   ErrorOut err = {error, cap};
+  if (!s->vm) return retired(err);
+  LOCK_DB(sqlite3_db_handle(s->vm));
   uint32_t failure = begin_bind(s, i, err);
   if (failure) return failure;
   return end_bind(s, i, err, sqlite3_bind_double(s->vm, (int)i, v));
@@ -1021,6 +1228,7 @@ uint32_t bsq_bind_f64(uint64_t handle, uint32_t i, double v, uint8_t *error, siz
 
 // Non-null pointers distinguish zero-length slices from SQL NULL.
 static uint32_t bind_slice(Statement *s, uint32_t i, const uint8_t *p, size_t n, int text, ErrorOut err) {
+  if (!s->vm) return retired(err);
   LOCK_DB(sqlite3_db_handle(s->vm));
   uint32_t failure = begin_bind(s, i, err);
   if (failure) return failure;
@@ -1042,7 +1250,8 @@ uint32_t bsq_bind_bytes(uint64_t h, uint32_t i, const uint8_t *p, size_t n, uint
 // Column count is available before stepping. Every getter needs a current
 // row, even if a cancelled step left SQLite paused on a previous row.
 uint32_t bsq_column_count(uint64_t handle) {
-  return sqlite3_column_count(statement(handle)->vm);
+  Statement *s = statement(handle);
+  return s->vm ? sqlite3_column_count(s->vm) : 0;
 }
 
 static int column_ready(Statement *s, uint32_t c, ErrorOut err) {
@@ -1059,22 +1268,27 @@ static int column_ready(Statement *s, uint32_t c, ErrorOut err) {
 
 uint32_t bsq_column_type(uint64_t handle, uint32_t c, uint8_t *error, size_t cap) {
   Statement *s = statement(handle);
+  ErrorOut err = {error, cap};
+  if (!s->vm) return retired(err), 0;
   LOCK_DB(sqlite3_db_handle(s->vm));
-  if (!column_ready(s, c, (ErrorOut){error, cap})) return 0;
+  if (!column_ready(s, c, err)) return 0;
   return sqlite3_column_type(s->vm, (int)c);
 }
 
 int64_t bsq_column_i64(uint64_t handle, uint32_t c, uint8_t *error, size_t cap) {
   Statement *s = statement(handle);
+  ErrorOut err = {error, cap};
+  if (!s->vm) return retired(err), 0;
   LOCK_DB(sqlite3_db_handle(s->vm));
-  if (!column_ready(s, c, (ErrorOut){error, cap})) return 0;
+  if (!column_ready(s, c, err)) return 0;
   return sqlite3_column_int64(s->vm, (int)c);
 }
 
 double bsq_column_f64(uint64_t handle, uint32_t c, uint8_t *error, size_t cap) {
   Statement *s = statement(handle);
-  LOCK_DB(sqlite3_db_handle(s->vm));
   ErrorOut err = {error, cap};
+  if (!s->vm) return retired(err), 0;
+  LOCK_DB(sqlite3_db_handle(s->vm));
   if (!column_ready(s, c, err)) return 0;
   double value;
   int rc = bsq_read_double(s->vm, (int)c, &value);
@@ -1088,9 +1302,9 @@ double bsq_column_f64(uint64_t handle, uint32_t c, uint8_t *error, size_t cap) {
 // sqlite3_errcode may still describe a different statement's failure.
 uint32_t bsq_column_bytes(uint64_t handle, uint32_t c, uint8_t *out, size_t cap, uint8_t *error, size_t len) {
   Statement *s = statement(handle);
-  sqlite3 *db = sqlite3_db_handle(s->vm);
-  LOCK_DB(db);
   ErrorOut err = {error, len};
+  if (!s->vm) return retired(err), 0;
+  LOCK_DB(sqlite3_db_handle(s->vm));
   if (!column_ready(s, c, err)) return 0;
   int type = sqlite3_column_type(s->vm, (int)c);
   if (type == SQLITE_NULL) return 0;
@@ -1109,8 +1323,13 @@ uint32_t bsq_column_bytes(uint64_t handle, uint32_t c, uint8_t *out, size_t cap,
 
 // Prepares an insert with `want` parameters. On failure the error is set and NULL returned.
 static sqlite3_stmt *prepare_insert(ErrorOut err, sqlite3 *db, const uint8_t *sql, size_t sn, uint32_t want) {
+  end_undone_writes(connection(db));
   sqlite3_stmt *st = prepare_one(err, db, sql, sn);
   if (!st) return NULL;
+  if (check_active_write(st, err)) {
+    sqlite3_finalize(st);
+    return NULL;
+  }
   if (sqlite3_bind_parameter_count(st) != (int)want) {
     sqlite3_finalize(st);
     fail_code(err, BSQ_BAD_SHAPE, "the statement needs one parameter for each column");
