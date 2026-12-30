@@ -108,7 +108,7 @@ import (
 	"path/filepath"
 	"time"
 
-	"modernc.org/sqlite"
+	"github.com/zachjustice/quality-flipping-algorithm/internal/sqlitedriver"
 )
 
 // DefaultJournalPath is where the operator ledger lives: journal.db
@@ -1010,7 +1010,7 @@ func (e *SchemaVersionError) Error() string {
 // physical connection. Rather than constrain the pool to a single
 // connection (which would serialize every query, including the read-heavy
 // tradelog web API that also opens this file), Open sets `_foreign_keys=on`
-// (and `_journal_mode=WAL`) in the DSN itself: modernc.org/sqlite applies
+// (and `_journal_mode=WAL`) in the DSN itself: the driver applies
 // DSN pragmas at physical-connection-open time, so every connection the
 // pool ever creates gets foreign_keys ON before this package's code can
 // touch it, not just the first one. With composite ownership keys that
@@ -1097,7 +1097,7 @@ func OpenExistingReadOnly(journalPath string) (*Journal, error) {
 		query.Set("immutable", "1")
 	}
 	u.RawQuery = query.Encode()
-	db, err := sql.Open("sqlite", u.String())
+	db, err := sql.Open(sqlitedriver.Name, u.String())
 	if err != nil {
 		cleanup()
 		return nil, fmt.Errorf("journal: read-only open %s: %w", journalPath, err)
@@ -1234,7 +1234,7 @@ func openWith(journalPath string, spec schemaSpec, opts ...Option) (*Journal, er
 		}
 	}
 
-	// modernc.org/sqlite accepts the bare filesystem path (optionally
+	// Either driver accepts the bare filesystem path (optionally
 	// prefixed "file:") followed by its own query-string pragmas; it does
 	// not URL-escape the path itself, so build the DSN by simple
 	// concatenation rather than through net/url (which would mangle a path
@@ -1244,7 +1244,7 @@ func openWith(journalPath string, spec schemaSpec, opts ...Option) (*Journal, er
 	// returns SQLITE_BUSY on the first contended write instead of waiting.
 	dsn := journalPath + "?_foreign_keys=on&_journal_mode=WAL&_busy_timeout=5000"
 
-	connector, err := sqlite.NewConnector(dsn)
+	connector, err := sqlitedriver.NewConnector(dsn)
 	if err != nil {
 		return nil, fmt.Errorf("journal: open %s: %w", journalPath, err)
 	}
@@ -1505,7 +1505,7 @@ func createCurrentSchema(ctx context.Context, conn *sql.Conn) error {
 // unchanged.
 func inspectStoredVersion(journalPath string, spec schemaSpec) (int, error) {
 	ctx := context.Background()
-	db, err := sql.Open("sqlite", journalPath+"?_busy_timeout=5000")
+	db, err := sql.Open(sqlitedriver.Name, journalPath+"?_busy_timeout=5000")
 	if err != nil {
 		return 0, fmt.Errorf("journal: inspect %s: %w", journalPath, err)
 	}

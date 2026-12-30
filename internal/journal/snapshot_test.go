@@ -16,6 +16,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/zachjustice/quality-flipping-algorithm/internal/auth"
+	"github.com/zachjustice/quality-flipping-algorithm/internal/sqlitedriver"
 )
 
 // snapshotLeftovers lists what TakeSnapshot may have left beside a journal.
@@ -184,7 +185,7 @@ func requireConsistentPrefix(t *testing.T, path string, atLeast int) {
 	} else if mode := info.Mode().Perm(); mode != 0o700 {
 		t.Errorf("snapshot directory mode = %o, want 700", mode)
 	}
-	db, err := sql.Open("sqlite", path+"?_foreign_keys=on")
+	db, err := sql.Open(sqlitedriver.Name, path+"?_foreign_keys=on")
 	if err != nil {
 		t.Fatal(err)
 	}

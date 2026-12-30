@@ -9,6 +9,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/zachjustice/quality-flipping-algorithm/internal/auth"
+	"github.com/zachjustice/quality-flipping-algorithm/internal/sqlitedriver"
 )
 
 // LegacyCharacterMapping names who a Portfolio recorded before Characters
@@ -134,7 +135,7 @@ func checkLegacyCharacterMapping(journalPath string, stored, target int, mapping
 	if !crossing || mapping != nil {
 		return nil
 	}
-	db, err := sql.Open("sqlite", journalPath+"?_busy_timeout=5000")
+	db, err := sql.Open(sqlitedriver.Name, journalPath+"?_busy_timeout=5000")
 	if err != nil {
 		return fmt.Errorf("journal: inspect %s: %w", journalPath, err)
 	}

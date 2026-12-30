@@ -640,3 +640,56 @@ unresolved or fail with unchanged code. The runs and experiments are in the READ
 Run `bash tools/blood-sqlite/checks/G2.sh` with G1's prerequisites on an idle
 native machine. The results of its benchmark and how to repeat only that are in
 `tools/blood-sqlite/perf/README.md`. Linux amd64 has not been measured.
+
+## A1 • Build selection
+
+`internal/sqlitedriver` picks the driver of both database files by build tag.
+Without a tag it is modernc.org/sqlite, with `bloodsqlite` the Blood driver. A
+build links and registers only that one. Everything in `cmd` and `internal`
+opens databases through it, tests too, so a tagged test cannot pass on the
+reference engine. An environment variable or a config key was rejected. Both
+drivers would have to be linked, a wrong value would need a fallback or an
+error, and two SQLite copies in one process drop each other's file locks.
+
+**Failing closed.** The tag without cgo does not compile. A tagged flip without
+`libbsqlite_v1` stops in the loader, before main, and creates no file. An open
+that names `"sqlite"` in a tagged build is an unknown driver.
+
+**DSNs are unchanged.** G2 left it to A1 to compare them with `parseDSN`. As the
+library sees them:
+
+| Open | Mode | WAL | Foreign keys |
+| --- | --- | --- | --- |
+| journal, also while migrating | create | set | on |
+| version check, backup and snapshot copy, their checks | create | unchanged | off |
+| administration | existing | unchanged | on |
+| preview, no WAL beside the file | immutable | unchanged | off |
+| preview of a staged copy with its WAL | live read-only | unchanged | off |
+| market | create | by a later PRAGMA | off |
+| market read-only | immutable, or live read-only beside a WAL | unchanged | off |
+
+All wait up to 5,000 ms for locks. "Create" for the checks is what the reference
+does too. Their callers make or stat the file first.
+
+**The application needed no changed statement.** Seven test fixtures passed one
+argument list to several statements, some of which take fewer. modernc.org/sqlite
+ignores the surplus, the Blood driver refuses it. The fixtures were corrected and
+the driver was not loosened. No production statement hit this in the suites, but
+one that no test reaches could.
+
+**Pools and the write queue** are the existing ones, one `sql.DB` per file and
+`writeQueue` for the journal. `connections_test.go` adds what no test covered,
+on both drivers: readers beside each other and a writer, draining at Close,
+settings of a replaced session, and a no-wait writer against an admitted one.
+
+`build.sh` now also writes `OUT/bin/flip`, which finds `../lib` relative to
+itself. Packaging it is P1.
+
+**Proof.** `checks/A1.sh` runs the same commands with both builds under a
+preloaded tracer of the library's open, exec and prepare exports. It compares the
+opens with the table above except the live market read, which has a test in
+`internal/store`, and requires a statement of the application on each, since the
+driver itself runs one PRAGMA. The reference must leave the trace empty, both must
+print the same, and each must read the other's files. flip web is not started
+there. Its handlers run in the tagged suite, the packaged server in P2. The Linux
+variant of the tracer, with LD_PRELOAD, has not been run.

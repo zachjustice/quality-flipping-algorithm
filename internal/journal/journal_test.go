@@ -14,7 +14,7 @@ import (
 	"sync"
 	"testing"
 
-	_ "modernc.org/sqlite"
+	"github.com/zachjustice/quality-flipping-algorithm/internal/sqlitedriver"
 )
 
 // -- two Accounts ------------------------------------------------------------
@@ -963,7 +963,7 @@ func TestSchemaVersionTooNewFails(t *testing.T) {
 		t.Fatalf("Close: %v", err)
 	}
 
-	db, err := sql.Open("sqlite", dbPath)
+	db, err := sql.Open(sqlitedriver.Name, dbPath)
 	if err != nil {
 		t.Fatalf("open for stamping: %v", err)
 	}
@@ -993,7 +993,7 @@ func TestSchemaVersionTooOldFailsWithoutChangingJournal(t *testing.T) {
 	if err := j.Close(); err != nil {
 		t.Fatal(err)
 	}
-	db, err := sql.Open("sqlite", path)
+	db, err := sql.Open(sqlitedriver.Name, path)
 	if err != nil {
 		t.Fatal(err)
 	}

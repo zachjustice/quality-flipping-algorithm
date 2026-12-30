@@ -25,6 +25,7 @@ import (
 	"github.com/zachjustice/quality-flipping-algorithm/internal/deletionledger"
 	"github.com/zachjustice/quality-flipping-algorithm/internal/journal"
 	"github.com/zachjustice/quality-flipping-algorithm/internal/journalbackup"
+	"github.com/zachjustice/quality-flipping-algorithm/internal/sqlitedriver"
 )
 
 const (
@@ -232,7 +233,7 @@ func TestJournalBackupRestoresAndPrintsNothingPersonal(t *testing.T) {
 	if err != nil || !contents.HasReceipts || len(contents.Receipts) != 1 || contents.Receipts[0] != (deletionledger.Receipt{AccountID: deleted, RecordedAtMs: 1234}) {
 		t.Errorf("artifact receipts = %+v %v", contents, err)
 	}
-	db, err := sql.Open("sqlite", restored)
+	db, err := sql.Open(sqlitedriver.Name, restored)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -302,7 +303,7 @@ func TestJournalBackupSettingsFailClosedWithoutTheirValues(t *testing.T) {
 
 func TestJournalBackupRefusesASnapshotAtAnotherSchemaVersion(t *testing.T) {
 	f := newBackupFixture(t)
-	db, err := sql.Open("sqlite", f.journalPath)
+	db, err := sql.Open(sqlitedriver.Name, f.journalPath)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -424,7 +425,7 @@ func (c *cancelAfterChecks) Err() error {
 
 func TestJournalBackupCancellationDuringEncryptionRemovesBothFiles(t *testing.T) {
 	f := newBackupFixture(t)
-	db, err := sql.Open("sqlite", f.journalPath)
+	db, err := sql.Open(sqlitedriver.Name, f.journalPath)
 	if err != nil {
 		t.Fatal(err)
 	}

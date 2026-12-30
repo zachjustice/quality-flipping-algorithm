@@ -10,10 +10,9 @@ import (
 	"sort"
 	"testing"
 
-	_ "modernc.org/sqlite"
-
 	"github.com/zachjustice/quality-flipping-algorithm/internal/config"
 	"github.com/zachjustice/quality-flipping-algorithm/internal/evaluate"
+	"github.com/zachjustice/quality-flipping-algorithm/internal/sqlitedriver"
 	"github.com/zachjustice/quality-flipping-algorithm/internal/store"
 )
 
@@ -246,7 +245,7 @@ func TestTopVolumeScheduleMatchesPerEpochSQL(t *testing.T) {
 		}
 	}
 
-	db, err := sql.Open("sqlite", path)
+	db, err := sql.Open(sqlitedriver.Name, path)
 	if err != nil {
 		t.Fatalf("open reference connection: %v", err)
 	}

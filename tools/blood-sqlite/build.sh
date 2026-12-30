@@ -1,23 +1,26 @@
 #!/usr/bin/env bash
-# Builds the Blood SQLite library and what Go needs to use it.
+# Builds the Blood SQLite library, the flip that uses it, and what Go needs to
+# build or test more against it.
 #   bash tools/blood-sqlite/build.sh OUTPUT_DIR
+#   OUTPUT_DIR/bin/flip    finds ../lib from its own place, so move both together
 #   source OUTPUT_DIR/go.env && go test -tags bloodsqlite ./internal/bloodsqlite
 # Offline. BLOOD_ARCHIVE names the pinned Blood release if it is not staged in
-# .scratch/blood-sqlite (see DECISIONS.md, S2). Needs a C compiler.
+# .scratch/blood-sqlite (see DECISIONS.md, S2). Needs a C compiler, Go and a
+# filled module cache.
 set -euo pipefail
 [[ $# -eq 1 && -n "$1" ]] || { echo 'usage: build.sh OUTPUT_DIR' >&2; exit 2; }
 root=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd -P)
 case "$(uname -sm)" in
-    'Darwin arm64') ext=dylib; platform=macos-arm64; sha=d480f13c805a11a829297fd5dcc9cb0cef71fbcbbacae87725dd3edaabdbe566 ;;
-    'Linux x86_64') ext=so; platform=linux-x86_64; sha=0c5e90877eda2a174500dbe02f37b35b0c5e771a7e60919b3eb42cb517fd7e84 ;;
+    'Darwin arm64') ext=dylib; here=@loader_path; platform=macos-arm64; sha=d480f13c805a11a829297fd5dcc9cb0cef71fbcbbacae87725dd3edaabdbe566 ;;
+    'Linux x86_64') ext=so; here='$ORIGIN'; platform=linux-x86_64; sha=0c5e90877eda2a174500dbe02f37b35b0c5e771a7e60919b3eb42cb517fd7e84 ;;
     *) echo 'Need Darwin arm64 or Linux amd64' >&2; exit 1 ;;
 esac
 archive=${BLOOD_ARCHIVE:-$root/.scratch/blood-sqlite/blood-0.0.25-$platform.tar.gz}
 mkdir -p "$1"
 out=$(cd "$1" && pwd -P)
 case "$out" in *[\'\"]*) echo 'OUTPUT_DIR must not contain quotes' >&2; exit 2 ;; esac
-# A failed build must not leave an earlier library that looks current.
-rm -f "$out/go.env" "$out/lib/libbsqlite_v1.$ext"
+# A failed build must not leave earlier output that looks current.
+rm -f "$out/go.env" "$out/lib/libbsqlite_v1.$ext" "$out/bin/flip"
 
 # Blood refuses to build inside a Git checkout.
 work=$(mktemp -d)
@@ -48,3 +51,12 @@ export CGO_CFLAGS="-O2 -g '-I$out/include' -DBSQLITE_HEADERS=0x$headers"
 export CGO_LDFLAGS="'-L$out/lib' '-Wl,-rpath,$out/lib'"
 unset LD_LIBRARY_PATH DYLD_LIBRARY_PATH DYLD_FALLBACK_LIBRARY_PATH
 EOF
+
+(
+    # shellcheck disable=SC1091
+    source "$out/go.env"
+    export CGO_LDFLAGS="'-L$out/lib' '-Wl,-rpath,$here/../lib'"
+    export GOCACHE=${GOCACHE:-$root/.scratch/blood-sqlite/go-cache} GOFLAGS=${GOFLAGS:--mod=readonly} GOPROXY=off GOWORK=off
+    cd "$root"
+    go build -trimpath -tags bloodsqlite -o "$out/bin/flip" ./cmd/flip
+)

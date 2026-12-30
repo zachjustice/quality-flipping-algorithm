@@ -12,7 +12,6 @@ import (
 	"testing"
 
 	"github.com/google/uuid"
-	_ "modernc.org/sqlite"
 
 	"github.com/zachjustice/quality-flipping-algorithm/internal/auth"
 	"github.com/zachjustice/quality-flipping-algorithm/internal/config"
@@ -20,6 +19,7 @@ import (
 	"github.com/zachjustice/quality-flipping-algorithm/internal/evaluate"
 	"github.com/zachjustice/quality-flipping-algorithm/internal/journal"
 	"github.com/zachjustice/quality-flipping-algorithm/internal/journal/journaltest"
+	"github.com/zachjustice/quality-flipping-algorithm/internal/sqlitedriver"
 )
 
 // -- test setup helpers ------------------------------------------------------
@@ -135,16 +135,20 @@ func seedCharacter(t testing.TB, journalPath string, owner auth.UserID) {
 	db := openJournalFile(t, journalPath)
 	insertSeedAccount(t, db, owner)
 	character := characterOf(owner)
-	for _, stmt := range []string{
-		`INSERT OR IGNORE INTO characters (character_id, user_id, account_hash, display_name, membership, linked_at_ms)
-			VALUES (?2, ?1, 1, 'Seeded', 'unknown', 1)`,
-		`INSERT OR IGNORE INTO primary_characters (user_id, character_id) VALUES (?1, ?2)`,
-		`INSERT OR IGNORE INTO character_slots (slot_id, user_id, kind, created_at_ms) VALUES ('free:' || ?1, ?1, 'free', 1)`,
-		`INSERT INTO character_assignments (assignment_id, user_id, slot_id, character_id, assigned_at_ms)
+	id := string(owner)
+	for _, row := range []struct {
+		insert string
+		args   []any
+	}{
+		{`INSERT OR IGNORE INTO characters (character_id, user_id, account_hash, display_name, membership, linked_at_ms)
+			VALUES (?2, ?1, 1, 'Seeded', 'unknown', 1)`, []any{id, character}},
+		{`INSERT OR IGNORE INTO primary_characters (user_id, character_id) VALUES (?1, ?2)`, []any{id, character}},
+		{`INSERT OR IGNORE INTO character_slots (slot_id, user_id, kind, created_at_ms) VALUES ('free:' || ?1, ?1, 'free', 1)`, []any{id}},
+		{`INSERT INTO character_assignments (assignment_id, user_id, slot_id, character_id, assigned_at_ms)
 			SELECT 'seeded:' || ?2, ?1, 'free:' || ?1, ?2, 1
-			WHERE NOT EXISTS (SELECT 1 FROM character_assignments WHERE user_id = ?1 AND ended_at_ms IS NULL)`,
+			WHERE NOT EXISTS (SELECT 1 FROM character_assignments WHERE user_id = ?1 AND ended_at_ms IS NULL)`, []any{id, character}},
 	} {
-		if _, err := db.Exec(stmt, string(owner), character); err != nil {
+		if _, err := db.Exec(row.insert, row.args...); err != nil {
 			t.Fatalf("seed character for %s: %v", owner, err)
 		}
 	}
@@ -207,7 +211,7 @@ func mergeSeedOffers(t *testing.T, offers *journal.Offers, records []journal.Off
 // assert against a row the real code could never have written.
 func openJournalFile(t testing.TB, journalPath string) *sql.DB {
 	t.Helper()
-	db, err := sql.Open("sqlite", journalPath+"?_foreign_keys=on&_busy_timeout=5000")
+	db, err := sql.Open(sqlitedriver.Name, journalPath+"?_foreign_keys=on&_busy_timeout=5000")
 	if err != nil {
 		t.Fatalf("open journal file: %v", err)
 	}

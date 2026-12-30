@@ -17,6 +17,7 @@ import (
 
 	"github.com/zachjustice/quality-flipping-algorithm/internal/auth"
 	"github.com/zachjustice/quality-flipping-algorithm/internal/billing"
+	"github.com/zachjustice/quality-flipping-algorithm/internal/sqlitedriver"
 )
 
 // The upgrade mechanism is exercised with a schemaSpec one version ahead of
@@ -121,7 +122,7 @@ func backupsOf(t *testing.T, journalPath string) []string {
 
 func userVersion(t *testing.T, path string) int {
 	t.Helper()
-	db, err := sql.Open("sqlite", path)
+	db, err := sql.Open(sqlitedriver.Name, path)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -220,7 +221,7 @@ func TestOpenOlderJournalBacksUpThenUpgrades(t *testing.T) {
 	if info, err := os.Stat(wantBackup); err != nil || info.Mode().Perm() != journalFileMode {
 		t.Errorf("backup mode = %v (%v), want %v: it holds password hashes", info.Mode().Perm(), err, journalFileMode)
 	}
-	bdb, err := sql.Open("sqlite", wantBackup)
+	bdb, err := sql.Open(sqlitedriver.Name, wantBackup)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -325,7 +326,7 @@ func TestCheckBackupRejectsWrongVersionAndCorruption(t *testing.T) {
 func TestNewerAndUnversionedJournalsAreRefusedUnchanged(t *testing.T) {
 	for name, prepare := range map[string]func(t *testing.T, path string){
 		"newer": func(t *testing.T, path string) {
-			db, err := sql.Open("sqlite", path)
+			db, err := sql.Open(sqlitedriver.Name, path)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -335,7 +336,7 @@ func TestNewerAndUnversionedJournalsAreRefusedUnchanged(t *testing.T) {
 			}
 		},
 		"unversioned and non-empty": func(t *testing.T, path string) {
-			db, err := sql.Open("sqlite", path)
+			db, err := sql.Open(sqlitedriver.Name, path)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -824,7 +825,7 @@ func TestPluginRecoveryRejectsCrossAccountTokenReferences(t *testing.T) {
 				seedV17Credentials(t, j.db.DB)
 			} else {
 				_, golden := readGolden(t, 17)
-				old, err := sql.Open("sqlite", journalPath+"?_foreign_keys=on")
+				old, err := sql.Open(sqlitedriver.Name, journalPath+"?_foreign_keys=on")
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -980,7 +981,7 @@ func upgradeProblems(t *testing.T, spec schemaSpec) (problems []string) {
 	}
 
 	path := filepath.Join(t.TempDir(), "journal.db")
-	db, err := sql.Open("sqlite", path+"?_foreign_keys=on&_journal_mode=WAL")
+	db, err := sql.Open(sqlitedriver.Name, path+"?_foreign_keys=on&_journal_mode=WAL")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1111,7 +1112,7 @@ func TestUpgradeFromPreviousGolden(t *testing.T) {
 
 func TestUpgradeKeepsUnsentIncreaseForStripeCheck(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "journal.db")
-	db, err := sql.Open("sqlite", path)
+	db, err := sql.Open(sqlitedriver.Name, path)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1166,7 +1167,7 @@ func TestUpgradeKeepsUnsentIncreaseForStripeCheck(t *testing.T) {
 // upgrade demotes one to pending and leaves a verified one active.
 func TestUpgradeToV40DemotesAnUnverifiedActiveAccount(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "journal.db")
-	db, err := sql.Open("sqlite", path)
+	db, err := sql.Open(sqlitedriver.Name, path)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1210,7 +1211,7 @@ func TestUpgradeToV40DemotesAnUnverifiedActiveAccount(t *testing.T) {
 // leaves known states alone.
 func TestUpgradeToV41GivesAnEmptyStateOfferItsOpenState(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "journal.db")
-	db, err := sql.Open("sqlite", path)
+	db, err := sql.Open(sqlitedriver.Name, path)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1268,7 +1269,7 @@ func TestUpgradeToV41RefusesAnOfferItCannotRepair(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			path := filepath.Join(t.TempDir(), "journal.db")
-			db, err := sql.Open("sqlite", path)
+			db, err := sql.Open(sqlitedriver.Name, path)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -1432,7 +1433,7 @@ func TestUpgradeThatLeavesAnOrphanRollsBack(t *testing.T) {
 func TestPreexistingForeignKeyViolationDoesNotBlockUpgrade(t *testing.T) {
 	captureNotice(t)
 	path := currentJournalWithRow(t)
-	raw, err := sql.Open("sqlite", path) // foreign keys default off here
+	raw, err := sql.Open(sqlitedriver.Name, path) // foreign keys default off here
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1463,7 +1464,7 @@ func TestUpgradeThatAddsAnOrphanInAWithoutRowidTableRollsBack(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	raw, err := sql.Open("sqlite", path)
+	raw, err := sql.Open(sqlitedriver.Name, path)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1489,7 +1490,7 @@ func TestUpgradeV13ToV14BackfillsAdoptedOffersAndEnforcesTheNewChecks(t *testing
 	captureNotice(t)
 	_, golden := readGolden(t, 13)
 	path := filepath.Join(t.TempDir(), "journal.db")
-	db, err := sql.Open("sqlite", path+"?_foreign_keys=on&_journal_mode=WAL")
+	db, err := sql.Open(sqlitedriver.Name, path+"?_foreign_keys=on&_journal_mode=WAL")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1598,7 +1599,7 @@ func TestUpgradeToV42EnforcesTheExpiredGraceInvariant(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			path := filepath.Join(t.TempDir(), "journal.db")
-			db, err := sql.Open("sqlite", path)
+			db, err := sql.Open(sqlitedriver.Name, path)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -1651,7 +1652,7 @@ func TestUpgradeToV43RefusesAnOpenAssignmentOnARetiredSlot(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			path := filepath.Join(t.TempDir(), "journal.db")
-			db, err := sql.Open("sqlite", path)
+			db, err := sql.Open(sqlitedriver.Name, path)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -1708,7 +1709,7 @@ const (
 func v43JournalWithRequests(t *testing.T, requests map[int64][2]string) string {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "journal.db")
-	db, err := sql.Open("sqlite", path)
+	db, err := sql.Open(sqlitedriver.Name, path)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1869,7 +1870,7 @@ func TestV44RequestPairCheckCatchesALossyUpgrade(t *testing.T) {
 
 func TestUpgradeToV47RecordsEachIncreaseTargetDisposition(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "journal.db")
-	db, err := sql.Open("sqlite", path)
+	db, err := sql.Open(sqlitedriver.Name, path)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1926,7 +1927,7 @@ func TestUpgradeToV48RefusesRetiringAnAssignedSlot(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			path := filepath.Join(t.TempDir(), "journal.db")
-			db, err := sql.Open("sqlite", path)
+			db, err := sql.Open(sqlitedriver.Name, path)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -1975,7 +1976,7 @@ func TestUpgradeToV48RefusesRetiringAnAssignedSlot(t *testing.T) {
 // leaves every other status's payload alone.
 func TestUpgradeToV49ClearsAPendingAccountsVerification(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "journal.db")
-	db, err := sql.Open("sqlite", path)
+	db, err := sql.Open(sqlitedriver.Name, path)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -2025,7 +2026,7 @@ func TestUpgradeToV50KeepsEachConsumptionInsideItsInterval(t *testing.T) {
 	seed := func(t *testing.T, actions string) string {
 		t.Helper()
 		path := filepath.Join(t.TempDir(), "journal.db")
-		db, err := sql.Open("sqlite", path)
+		db, err := sql.Open(sqlitedriver.Name, path)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -2084,7 +2085,7 @@ func TestUpgradeToV51BoundsPluginAuthorizationTiming(t *testing.T) {
 	seed := func(t *testing.T, rows string) string {
 		t.Helper()
 		path := filepath.Join(t.TempDir(), "journal.db")
-		db, err := sql.Open("sqlite", path)
+		db, err := sql.Open(sqlitedriver.Name, path)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -2140,7 +2141,7 @@ func TestUpgradeToV51BoundsPluginAuthorizationTiming(t *testing.T) {
 
 func TestUpgradeToV52KeepsRecoveriesInsideTheirSession(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "journal.db")
-	db, err := sql.Open("sqlite", path)
+	db, err := sql.Open(sqlitedriver.Name, path)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -2185,7 +2186,7 @@ func TestUpgradeToV53RefusesASkipLinkedToAnOffer(t *testing.T) {
 	seed := func(t *testing.T, action string) string {
 		t.Helper()
 		path := filepath.Join(t.TempDir(), "journal.db")
-		db, err := sql.Open("sqlite", path)
+		db, err := sql.Open(sqlitedriver.Name, path)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -2238,7 +2239,7 @@ func TestUpgradeToV55RequiresADistinctCountedPairingTarget(t *testing.T) {
 	seed := func(t *testing.T, rows string) string {
 		t.Helper()
 		path := filepath.Join(t.TempDir(), "journal.db")
-		db, err := sql.Open("sqlite", path)
+		db, err := sql.Open(sqlitedriver.Name, path)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -2298,7 +2299,7 @@ func TestUpgradeToV55RequiresADistinctCountedPairingTarget(t *testing.T) {
 // Simulate a legacy journal after an INSERT OR REPLACE of a counted target.
 func TestUpgradeToV55RejectsReplacedPairingTarget(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "journal.db")
-	db, err := sql.Open("sqlite", path)
+	db, err := sql.Open(sqlitedriver.Name, path)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -2334,7 +2335,7 @@ func TestUpgradeToV55RejectsReplacedPairingTarget(t *testing.T) {
 
 func TestUpgradeToV55RejectsOfferKeyReplacement(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "journal.db")
-	db, err := sql.Open("sqlite", path)
+	db, err := sql.Open(sqlitedriver.Name, path)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -2380,7 +2381,7 @@ func TestUpgradeToV55RejectsOfferKeyReplacement(t *testing.T) {
 
 func TestV55PurchaseReplayBindsLiveContext(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "journal.db")
-	raw, err := sql.Open("sqlite", path)
+	raw, err := sql.Open(sqlitedriver.Name, path)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -2454,7 +2455,7 @@ func TestV55PurchaseReplayBindsLiveContext(t *testing.T) {
 
 func TestUpgradeToV57KeepsHistoryButRejectsUnboundReplay(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "journal.db")
-	db, err := sql.Open("sqlite", path)
+	db, err := sql.Open(sqlitedriver.Name, path)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -2504,7 +2505,7 @@ func TestUpgradeToV57KeepsHistoryButRejectsUnboundReplay(t *testing.T) {
 
 func TestUpgradeAsksForAPasswordOnLinksIssuedBeforeSignupsWereBound(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "journal.db")
-	db, err := sql.Open("sqlite", path)
+	db, err := sql.Open(sqlitedriver.Name, path)
 	if err != nil {
 		t.Fatal(err)
 	}

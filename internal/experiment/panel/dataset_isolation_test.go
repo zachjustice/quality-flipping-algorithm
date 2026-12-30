@@ -6,12 +6,11 @@ import (
 	"path/filepath"
 	"testing"
 
-	_ "modernc.org/sqlite"
-
 	"github.com/zachjustice/quality-flipping-algorithm/internal/auth"
 	"github.com/zachjustice/quality-flipping-algorithm/internal/config"
 	"github.com/zachjustice/quality-flipping-algorithm/internal/experiment/panel"
 	"github.com/zachjustice/quality-flipping-algorithm/internal/journal"
+	"github.com/zachjustice/quality-flipping-algorithm/internal/sqlitedriver"
 )
 
 // seedIsolationAccount inserts one `users` row through a test-owned
@@ -19,7 +18,7 @@ import (
 // Portfolios it needs without depending on internal/journal's write paths.
 func seedIsolationAccount(t *testing.T, journalPath string, userID auth.UserID, email string) {
 	t.Helper()
-	db, err := sql.Open("sqlite", journalPath+"?_foreign_keys=on&_busy_timeout=5000")
+	db, err := sql.Open(sqlitedriver.Name, journalPath+"?_foreign_keys=on&_busy_timeout=5000")
 	if err != nil {
 		t.Fatalf("open journal file: %v", err)
 	}

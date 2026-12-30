@@ -13,10 +13,10 @@ import (
 	"unicode/utf8"
 
 	"github.com/google/uuid"
-	"modernc.org/sqlite"
 
 	"github.com/zachjustice/quality-flipping-algorithm/internal/accounts"
 	"github.com/zachjustice/quality-flipping-algorithm/internal/auth"
+	"github.com/zachjustice/quality-flipping-algorithm/internal/sqlitedriver"
 )
 
 type AdministrationAction string
@@ -108,7 +108,7 @@ func (r AdministrationRequest) Apply(ctx context.Context, path, operator string,
 		return result, err
 	}
 	dsn := url.URL{Scheme: "file", Path: abs, RawQuery: "mode=rw&_foreign_keys=on&_busy_timeout=5000"}
-	connector, err := sqlite.NewConnector(dsn.String())
+	connector, err := sqlitedriver.NewConnector(dsn.String())
 	if err != nil {
 		return result, err
 	}

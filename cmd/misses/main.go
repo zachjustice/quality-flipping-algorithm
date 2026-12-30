@@ -17,12 +17,11 @@ import (
 	"os"
 	"sort"
 
-	_ "modernc.org/sqlite"
-
 	"github.com/zachjustice/quality-flipping-algorithm/internal/config"
 	"github.com/zachjustice/quality-flipping-algorithm/internal/estimators"
 	"github.com/zachjustice/quality-flipping-algorithm/internal/evaluate"
 	"github.com/zachjustice/quality-flipping-algorithm/internal/journal"
+	"github.com/zachjustice/quality-flipping-algorithm/internal/sqlitedriver"
 	"github.com/zachjustice/quality-flipping-algorithm/internal/taxes"
 )
 
@@ -134,7 +133,7 @@ func main() {
 		meta[m.ID] = m
 	}
 
-	mkt, err := sql.Open("sqlite", *dbPath)
+	mkt, err := sql.Open(sqlitedriver.Name, *dbPath)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)

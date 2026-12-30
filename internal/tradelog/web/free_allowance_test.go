@@ -241,11 +241,11 @@ func TestPaidRequestsOpenNoWindowAndReplacementKeepsTheCount(t *testing.T) {
 
 	alt := seedAlternateCharacter(t, f.s.journalPath, recOwnerA)
 	db := openJournalFile(t, f.s.journalPath)
-	for _, stmt := range []string{
-		`UPDATE character_assignments SET ended_at_ms = ?3 WHERE user_id = ?1 AND character_id = ?2 AND ended_at_ms IS NULL`,
-		`INSERT INTO character_assignments (assignment_id, user_id, slot_id, character_id, assigned_at_ms) VALUES ('replacement', ?1, 'free:' || ?1, ?4, ?3)`,
+	for _, write := range []struct{ query, character string }{
+		{`UPDATE character_assignments SET ended_at_ms = ?3 WHERE user_id = ?1 AND character_id = ?2 AND ended_at_ms IS NULL`, characterOf(recOwnerA)},
+		{`INSERT INTO character_assignments (assignment_id, user_id, slot_id, character_id, assigned_at_ms) VALUES ('replacement', ?1, 'free:' || ?1, ?2, ?3)`, alt},
 	} {
-		if _, err := db.Exec(stmt, string(recOwnerA), characterOf(recOwnerA), start+2_000, alt); err != nil {
+		if _, err := db.Exec(write.query, string(recOwnerA), write.character, start+2_000); err != nil {
 			t.Fatal(err)
 		}
 	}

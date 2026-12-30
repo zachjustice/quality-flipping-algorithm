@@ -10,6 +10,7 @@ import (
 	"github.com/zachjustice/quality-flipping-algorithm/internal/auth"
 	"github.com/zachjustice/quality-flipping-algorithm/internal/config"
 	"github.com/zachjustice/quality-flipping-algorithm/internal/journal"
+	"github.com/zachjustice/quality-flipping-algorithm/internal/sqlitedriver"
 	"github.com/zachjustice/quality-flipping-algorithm/internal/store"
 )
 
@@ -44,7 +45,7 @@ func minutes(v int64) *int64 { return &v }
 
 func seedStrataRows(t *testing.T, path string, owner auth.UserID, offers []strataOffer, observations []strataObservation) {
 	t.Helper()
-	db, err := sql.Open("sqlite", path+"?_foreign_keys=on&_busy_timeout=5000")
+	db, err := sql.Open(sqlitedriver.Name, path+"?_foreign_keys=on&_busy_timeout=5000")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -206,7 +207,7 @@ func strPtr(s string) *string { return &s }
 // Any read that dropped the owner would change the first Account's strata.
 func seedOverlappingAccount(t *testing.T, j *journal.Journal, path string) {
 	t.Helper()
-	db, err := sql.Open("sqlite", path+"?_foreign_keys=on&_busy_timeout=5000")
+	db, err := sql.Open(sqlitedriver.Name, path+"?_foreign_keys=on&_busy_timeout=5000")
 	if err != nil {
 		t.Fatal(err)
 	}

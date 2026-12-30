@@ -5,6 +5,8 @@ import (
 	"database/sql"
 	"maps"
 	"testing"
+
+	"github.com/zachjustice/quality-flipping-algorithm/internal/sqlitedriver"
 )
 
 func (f *holdingsFixture) wantBoughtSince(sinceMs int64, want map[int64]int64) {
@@ -57,7 +59,7 @@ func TestPersonalHistoryFollowsEveryChangeToTheHistory(t *testing.T) {
 	f.wantBoughtSince(0, map[int64]int64{561: 30})
 
 	// Another process writing the same journal file.
-	other, err := sql.Open("sqlite", f.j.JournalPath+"?_foreign_keys=on&_journal_mode=WAL&_busy_timeout=5000")
+	other, err := sql.Open(sqlitedriver.Name, f.j.JournalPath+"?_foreign_keys=on&_journal_mode=WAL&_busy_timeout=5000")
 	if err != nil {
 		t.Fatal(err)
 	}

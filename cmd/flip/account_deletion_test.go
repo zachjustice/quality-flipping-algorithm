@@ -11,6 +11,7 @@ import (
 	"github.com/zachjustice/quality-flipping-algorithm/internal/accounts"
 	"github.com/zachjustice/quality-flipping-algorithm/internal/billing"
 	"github.com/zachjustice/quality-flipping-algorithm/internal/journal"
+	"github.com/zachjustice/quality-flipping-algorithm/internal/sqlitedriver"
 )
 
 func setNow(t *testing.T, ms int64) {
@@ -56,7 +57,7 @@ func TestReportBillingSettlesOnlyFromAttemptBegunAfterCutoff(t *testing.T) {
 	if _, err := j.Accounts().Register(ctx, write); err != nil {
 		t.Fatal(err)
 	}
-	db, err := sql.Open("sqlite", path)
+	db, err := sql.Open(sqlitedriver.Name, path)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -7,6 +7,8 @@ import (
 	"path/filepath"
 	"slices"
 	"testing"
+
+	"github.com/zachjustice/quality-flipping-algorithm/internal/sqlitedriver"
 )
 
 // legacyIdentityJournal is a populated v21 journal for the Character upgrade:
@@ -25,7 +27,7 @@ func newLegacyIdentityJournal(t *testing.T) legacyIdentityJournal {
 	t.Helper()
 	_, golden := readGolden(t, 21)
 	path := filepath.Join(t.TempDir(), "journal.db")
-	db, err := sql.Open("sqlite", path+"?_foreign_keys=on")
+	db, err := sql.Open(sqlitedriver.Name, path+"?_foreign_keys=on")
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -40,9 +40,8 @@ import (
 	"path/filepath"
 	"sort"
 
-	_ "modernc.org/sqlite"
-
 	"github.com/zachjustice/quality-flipping-algorithm/internal/estimators"
+	"github.com/zachjustice/quality-flipping-algorithm/internal/sqlitedriver"
 )
 
 // BucketSeconds is the width of one five_minute row's time bucket.
@@ -96,11 +95,9 @@ END;
 // Store is the connection and schema owner for market.db.
 //
 // It holds the database/sql connection pool open for its lifetime rather
-// than opening per-call: modernc.org/sqlite is pure Go (no cgo, no
-// process-wide global state to worry about), and unlike journal.db this
-// package never needs a pragma that has to survive on every pooled
-// connection — WAL mode is a file-level setting, not a per-connection one,
-// so the default pool is fine here.
+// than opening per-call. Unlike journal.db this package never needs a pragma
+// that has to survive on every pooled connection — WAL mode is a file-level
+// setting, not a per-connection one, so the default pool is fine here.
 type Store struct {
 	DBPath string
 	db     *sql.DB
@@ -115,7 +112,7 @@ func Open(dbPath string) (*Store, error) {
 	// _busy_timeout=5000 makes a writer wait up to 5s for a lock instead of
 	// failing immediately: `flip collect` can be writing a 5m window while
 	// the web server reads the prefilter's 168h history out of the same file.
-	db, err := sql.Open("sqlite", dbPath+"?_busy_timeout=5000")
+	db, err := sql.Open(sqlitedriver.Name, dbPath+"?_busy_timeout=5000")
 	if err != nil {
 		return nil, fmt.Errorf("store: open %s: %w", dbPath, err)
 	}
@@ -181,7 +178,7 @@ func OpenExistingReadOnly(dbPath string) (*Store, error) {
 		return nil, fmt.Errorf("store: inspect WAL %s-wal: %w", dbPath, err)
 	}
 	u.RawQuery = query.Encode()
-	db, err := sql.Open("sqlite", u.String())
+	db, err := sql.Open(sqlitedriver.Name, u.String())
 	if err != nil {
 		return nil, fmt.Errorf("store: read-only open %s: %w", dbPath, err)
 	}
