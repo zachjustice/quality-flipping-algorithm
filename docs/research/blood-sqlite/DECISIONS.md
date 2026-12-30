@@ -275,3 +275,110 @@ freshly built Go CLI through a symlink to a database with a committed WAL
 change and checks the journal and WAL byte for byte.
 The Go tests also cover staging races and static market reads. S2 runs the
 Blood mode tests, including deletion between preview and writable open.
+
+## F6 • Request cancellation
+
+Start a linear Blood Request with a monotonic millisecond budget. Zero
+expires immediately. Use the same request for open, exec, prepare and
+each step. Share only its cancel_id with the signaller. Release after
+the last call. Reset, finalize and roll back independently of cancellation.
+Keep F2's exclusive ownership through cleanup and close.
+
+A process-local registry pins requests while callbacks can refer to them.
+IDs never repeat. The signaller publishes a stop time without accessing
+SQLite. The first published stop wins, even if a signaller sampled the
+clock earlier and then stalled. Check before dispatch, between statements
+and rows, at progress callbacks (512 VM instructions) and during 1 ms
+contention retries.
+
+Optimized COUNT(*) and WAL backfill can scan a whole file in a single
+opcode, and the parser can compile a long statement before any opcode
+runs. All three poll SQLite's interrupt flag. One timer checks active
+steps, compilation and connection setup at 1 ms intervals and reasserts
+sqlite3_interrupt since parser or VM entry can clear the flag. Setup also
+checks progress on every VM instruction because its statements are short.
+Count a connection from before its setup so a concurrent last close
+cannot retire the timer. The registry mutex protects the target through the
+interrupt call. The owner withdraws it and restores the prior flag under
+the connection mutex before another statement can run. A paused reader
+can otherwise keep an interrupt alive. The timer sleeps when idle and
+the last close joins it. Failure to start it fails the step with wrapper
+error 1009. These are cooperative bounds. Scheduling, filesystem stalls
+and user functions can delay observation.
+
+DROP TABLE and a DELETE without WHERE free the whole B-tree in one opcode
+that never polls the flag. Cancellation takes effect only after it. The Go
+reference runs the same engine code. Leave it, since disabling the truncate
+optimization would make every such DELETE visit each row. A DELETE with a
+WHERE clause stops normally. An autocheckpoint runs after its commit is
+durable, so cancellation stops the copy and the write still succeeds.
+
+Simultaneous first request opens exposed ThreadSanitizer reports in
+SQLite mutex initialization and the Unix VFS's randomnessPid. One opener
+initializes SQLite and requests a random byte before publishing readiness.
+Other openers wait within the same budget as session setup. Use nanosleep
+for retries because sqlite3_sleep can itself initialize SQLite.
+
+Explicit cancellation returns SQLITE_INTERRUPT. Request expiry returns
+wrapper error 1010. Compare absolute cutoffs before and after each retry
+sleep. Sample the clock before loading the request cutoff. A published
+cancellation has already happened even when its timestamp is newer than
+the sample. An earlier session limit preserves SQLite's contention result,
+including the busy row of a WAL checkpoint. The request wins ties.
+
+SQLite 3.53.3 can run a final progress callback after a commit or while
+a VM still holds a lock or deferred constraint error. Preserve the result.
+SQLITE_SCHEMA is provisional because sqlite3_step can recompile the
+statement. Keep cancellation active during that work. After a cancelled
+COMMIT that succeeded, ignore empty statements and comments. Skip an empty
+tail without preparing it, since an interrupted tokenizer would report the
+completed commit as a failure. Stop before preparing further SQL. Never retry a script automatically. A prefix may
+already have committed.
+
+Reset or finalize can commit a write paused on a RETURNING row. When
+cancellation is observed there, the owner interrupts and resumes that
+statement under the connection mutex so SQLite aborts the write before
+cleanup. SQLite can roll back an entire explicit transaction on write
+interruption. After a RETURNING row, continue Request.step until DONE
+or the first error, even if cancelled between calls. Ordinary cleanup
+alone does not check the request.
+
+SQLite can change session settings during compilation. A scoped authorizer
+chains the original authorizer and saves the affected setting before the
+change. Request.prepare restores it immediately and expires the assignment
+so SQLite recompiles its saved SQL on the first step. A failed step restores
+its entry state. The first ROW or DONE accepts the change. Prepare each
+assignment afresh and keep transaction and session state stable until step.
+
+Cover busy_timeout, synchronous (including the pager flags), cache size,
+wal_autocheckpoint and flag PRAGMAs such as query_only, foreign_keys and
+defer_foreign_keys. Disabling deferral also clears two constraint counts.
+Preserve them even when the flag already matched. Request operations
+reject unsupported assignments with SQLITE_AUTH before they can change
+the session. For example, changing temp_store can destroy temporary
+tables. Ordinary Db operations retain SQLite's setup capabilities.
+
+SQLite marks a WAL checkpoint writable and reports contention in a row.
+When another checkpoint holds the lock, SQLite skips the busy handler.
+Interrupt on leaving a cancelled busy wait so a blocked TRUNCATE cannot
+fall back to copying the WAL in PASSIVE mode. If the session limit won
+and a subsequent interruption stopped backfill before SQLite produced a
+row, report SQLITE_BUSY. Preserve a completed checkpoint or journal mode
+result through the final progress callback and halt, even if cancellation
+arrives at the row. For read-only PRAGMAs allow the final halt only after
+delivering the row. Check the next opcode so cancellation still stops
+additional rows and pending writes.
+
+On SQLite upgrades recheck the pinned tokenizer, Vdbe result, expiration
+and halt checks, authorizer, PRAGMA definitions, saved settings and
+u1.isInterrupted in db_sqlite.c. Installing a busy handler clears the
+timeout. Preserve readback and rearm after script preparation since a
+busy_timeout assignment can replace the handler. Restore SQLite's own
+handler on exit. S2 overlays fork.sha256 on the import manifest, including
+the private db_request.h header.
+
+Run `bash tools/blood-sqlite/checks/F6.sh` with F4 prerequisites. It uses
+synthetic files, a separate writer process, controlled clock samples and
+2,000 cancel/release races under ThreadSanitizer. It observes page I/O,
+WAL syncs and actual lock waits to check results independently of PRAGMA
+readback. It then runs F4, F2 and the offline Blood gate.

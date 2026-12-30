@@ -723,3 +723,81 @@ test "disposable opens reject NUL before cleanup and resume a real part" {
         assert first_text(part, "PRAGMA synchronous")? == "0"
     }
 }
+
+test "request cancellation stops dispatch and row iteration without blocking rollback" {
+    provide { DbFlat, std.sys.Host } {
+        let t = std.test.TempDir.with_prefix("db")?
+        defer std.test.TempDir.close(move t)?
+        let r = Request.start(5000)?
+        defer r.release()
+        let db = r.open_with("${std.test.TempDir.path(t)}/request.db", OpenOptions {
+            mode: .Create, wal: true, synchronous: 2, foreign_keys: true, busy_ms: 5000
+        })?
+        defer db.close()?
+        r.exec(db, "CREATE TABLE t(x); BEGIN; INSERT INTO t VALUES(1),(2)")?
+        let s = r.prepare(db, "SELECT x FROM t ORDER BY x")?
+        defer s.finalize()?
+        assert r.step(s)?
+        assert s.column_i64(0) == 1
+        assert cancel_request(r.cancel_id())
+        let row = try { let _ = r.step(s)?; 0 } catch { DbError { code, .. } => code }
+        assert row == 9
+        let commit = try { r.exec(db, "COMMIT")?; 0 } catch { DbError { code, .. } => code }
+        assert commit == 9
+        db.rollback()?
+        assert count_rows(db, "t")? == 0
+        let expired = Request.start(0)?
+        defer expired.release()
+        let timeout = try { expired.exec(db, "INSERT INTO t VALUES(3)")?; 0 } catch { DbError { code, .. } => code }
+        assert is_deadline(timeout)
+        assert !is_contention(timeout)
+        assert count_rows(db, "t")? == 0
+    }
+}
+
+priv fn abandon_timeout_change(db: Db) -> u64 needs { DbFlat } fails { DbError } {
+    let r = Request.start(5000)?
+    defer r.release()
+    let change = r.prepare(db, "PRAGMA busy_timeout=0")?
+    defer change.finalize()?
+    let id = r.cancel_id()
+    assert cancel_request(id)
+    id
+}
+
+test "cancelling before the first step preserves the next borrower's timeout" {
+    provide { DbFlat, std.sys.Host } {
+        let t = std.test.TempDir.with_prefix("db")?
+        defer std.test.TempDir.close(move t)?
+        let db = Db.open_edit("${std.test.TempDir.path(t)}/reuse.db")?
+        defer db.close()?
+        db.exec("PRAGMA busy_timeout=73")?
+        let old = abandon_timeout_change(db)?
+        let next = Request.start(5000)?
+        defer next.release()
+        let readback = next.prepare(db, "PRAGMA busy_timeout")?
+        defer readback.finalize()?
+        assert !cancel_request(old)
+        assert next.step(readback)?
+        assert readback.column_i64(0) == 73
+    }
+}
+
+test "abandoning a prepared synchronous change preserves FULL until a live assignment runs" {
+    provide { DbFlat, std.sys.Host } {
+        let t = std.test.TempDir.with_prefix("db")?
+        defer std.test.TempDir.close(move t)?
+        let db = Db.open_edit("${std.test.TempDir.path(t)}/sync.db")?
+        defer db.close()?
+        let r = Request.start(5000)?
+        defer r.release()
+        let change = r.prepare(db, "PRAGMA main.synchronous=NORMAL")?
+        assert cancel_request(r.cancel_id())
+        change.finalize()?
+        let next = Request.start(5000)?
+        defer next.release()
+        assert first_text(db, "PRAGMA synchronous")? == "2"
+        next.exec(db, "PRAGMA synchronous=NORMAL")?
+        assert first_text(db, "PRAGMA synchronous")? == "1"
+    }
+}

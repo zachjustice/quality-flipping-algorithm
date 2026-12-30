@@ -18,9 +18,9 @@ trap 'rm -rf "$tmp"' EXIT
 mkdir "$tmp/tool"
 tar -xzf "$archive" -C "$tmp/tool"
 
-# Preserve the original import manifest. Override only reviewed fork paths.
-awk 'NR==FNR {fork[$2]=$0; next} {print ($2 in fork ? fork[$2] : $0)}' \
-    tools/blood-sqlite/{fork,upstream}.sha256 > "$tmp/expected"
+# Preserve the import manifest. The fork pins changed and added files.
+awk 'seen[FILENAME,$2]++ {exit 1} {files[$2]=$0} END {for (p in files) print files[p]}' \
+    tools/blood-sqlite/{upstream,fork}.sha256 | LC_ALL=C sort -k2 > "$tmp/expected"
 compiler=("$tmp/tool/blood")
 if [[ $platform == linux-x86_64 && -x /opt/qfa/qemu-x86_64-static ]]; then
     compiler=(/opt/qfa/qemu-x86_64-static -cpu max "$tmp/tool/blood")
@@ -63,7 +63,7 @@ for run in driver repeat; do
     if [[ $run == driver ]]; then
         "${compiler[@]}" check
         "${compiler[@]}" test 2>&1 | tee "$tmp/tests"
-        grep -Fxq 'ok listed=0 picked=30 executed=30 passed=30 failed=0 skipped=0 refused=0' "$tmp/tests"
+        grep -Fxq 'ok listed=0 picked=33 executed=33 passed=33 failed=0 skipped=0 refused=0' "$tmp/tests"
     fi
     "${compiler[@]}" build bloody_sqlite.example.main -o "$HOME/example"
     "$HOME/example" > "$tmp/$run.out"

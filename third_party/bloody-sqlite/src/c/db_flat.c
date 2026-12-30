@@ -4,6 +4,8 @@
 // Distinct connections may run concurrently.
 // Codes: 0 is success; SQLite's own codes otherwise (100 = a row, 101 = done); bit 31 tags wrapper failures.
 #include <stdint.h>
+#include <stdatomic.h>
+#include <pthread.h>
 #include <errno.h>
 #include <time.h>
 #include <sys/stat.h>
@@ -12,6 +14,7 @@
 #include <string.h>
 #include <limits.h>
 #include "../../vendor/sqlite/sqlite3.h"
+#include "db_request.h"
 #ifdef _WIN32
 #include "win.h"
 #else
@@ -235,12 +238,275 @@ static int64_t now_ms(void) {
   return (int64_t)t.tv_sec * 1000 + t.tv_nsec / 1000000;
 }
 
+// A signaller receives only the ID. A request can outlive a database
+// call, but its interrupt target is valid only while the owner is inside.
+#define BSQ_DEADLINE BSQ_WRAPPER(1010)
+typedef struct Request {
+  struct Request *next;
+  uint64_t id;
+  int64_t deadline;
+  _Atomic int64_t stop_at; // INT64_MAX while live, then cancellation time or deadline
+  enum { REQUEST_IDLE, REQUEST_PINNED, REQUEST_IN_SQLITE } phase;
+  sqlite3 *target; // only while IN_SQLITE, protected through sqlite3_interrupt
+} Request;
+
+static pthread_mutex_t requests_lock = PTHREAD_MUTEX_INITIALIZER;
+static Request *requests;
+static uint64_t last_id;
+
+static Request **find_request(uint64_t id) {
+  Request **p = &requests;
+  while (*p && (*p)->id != id) p = &(*p)->next;
+  return p;
+}
+
+uint64_t bsq_request(uint32_t timeout_ms) {
+  int64_t start = now_ms();
+  if (start < 0) return 0;
+  Request *r = calloc(1, sizeof *r);
+  if (!r) return 0;
+  r->deadline = start + timeout_ms;
+  atomic_init(&r->stop_at, INT64_MAX);
+  pthread_mutex_lock(&requests_lock);
+  uint64_t id = last_id == UINT64_MAX ? 0 : ++last_id;
+  if (id) {
+    r->id = id;
+    r->next = requests;
+    requests = r;
+  }
+  pthread_mutex_unlock(&requests_lock);
+  if (!id) free(r);
+  return id;
+}
+
+// The signaller can be suspended between sampling the clock and publishing
+// its signal. Once either side observes expiry, a stale sample cannot change
+// that outcome for this or any subsequent call on the request.
+static int64_t record_stop(Request *r, int64_t at) {
+  int64_t pending = INT64_MAX;
+  if (at > r->deadline) at = r->deadline;
+  return atomic_compare_exchange_strong(&r->stop_at, &pending, at) ? at : pending;
+}
+
+// A delayed wakeup can cross both cutoffs. Preserve the earlier one, with
+// the request winning a tie. A session limit applies only to this wait.
+static uint32_t limit_reached(Request *r, int64_t busy_until) {
+  int64_t now = now_ms();
+  if (!r) return now < 0 || now >= busy_until ? SQLITE_BUSY : 0;
+  // A published cancellation already happened, even if its timestamp is
+  // newer than our clock sample. Never grant another retry in that case.
+  int64_t stop = now < 0 || now >= r->deadline
+                   ? record_stop(r, r->deadline) : atomic_load(&r->stop_at);
+  if (stop == INT64_MAX) return now >= busy_until ? SQLITE_BUSY : 0;
+  if (busy_until < stop) return SQLITE_BUSY;
+  return stop == r->deadline ? BSQ_DEADLINE : SQLITE_INTERRUPT;
+}
+
+static uint32_t stopped(Request *r) {
+  return limit_reached(r, INT64_MAX);
+}
+
+// The tokenizer, B-tree counts and WAL backfill poll sqlite3_interrupt
+// without necessarily running the progress handler. Reassert the interrupt
+// while stopped, since SQLite can clear it on parser or VM entry.
+// One timer serves all active calls and sleeps when there is no target.
+static pthread_cond_t timer_wake = PTHREAD_COND_INITIALIZER;
+static pthread_t timer;
+static int timer_running;
+static unsigned connections, targets;
+
+static void *interrupt_timer(void *unused) {
+  (void)unused;
+  pthread_mutex_lock(&requests_lock);
+  while (timer_running && pthread_equal(timer, pthread_self())) {
+    if (!targets) {
+      pthread_cond_wait(&timer_wake, &requests_lock);
+      continue;
+    }
+    int64_t now = now_ms();
+    for (Request *r = requests; r; r = r->next) {
+      if (r->phase != REQUEST_IN_SQLITE) continue;
+      if (now < 0 || now >= r->deadline) record_stop(r, r->deadline);
+      if (atomic_load(&r->stop_at) != INT64_MAX) sqlite3_interrupt(r->target);
+    }
+    pthread_mutex_unlock(&requests_lock);
+    sqlite3_sleep(1);
+    pthread_mutex_lock(&requests_lock);
+  }
+  pthread_mutex_unlock(&requests_lock);
+  return NULL;
+}
+
+static int arm_interrupt(Request *r, sqlite3 *db) {
+  pthread_mutex_lock(&requests_lock);
+  if (!timer_running) {
+    if (pthread_create(&timer, NULL, interrupt_timer, NULL)) {
+      pthread_mutex_unlock(&requests_lock);
+      return 0;
+    }
+    timer_running = 1;
+  }
+  r->phase = REQUEST_IN_SQLITE;
+  r->target = db;
+  if (!targets++) pthread_cond_signal(&timer_wake);
+  pthread_mutex_unlock(&requests_lock);
+  return 1;
+}
+
+static void disarm_interrupt(Request *r) {
+  pthread_mutex_lock(&requests_lock);
+  r->target = NULL;
+  r->phase = REQUEST_PINNED;
+  --targets;
+  pthread_mutex_unlock(&requests_lock);
+}
+
+// Join outside the registry lock. A concurrent reopen may have its own
+// timer by the time the old one wakes up.
+static void connection_closed(void) {
+  pthread_mutex_lock(&requests_lock);
+  int join = !--connections && timer_running;
+  pthread_t prior = timer;
+  if (join) {
+    timer_running = 0;
+    pthread_cond_broadcast(&timer_wake);
+  }
+  pthread_mutex_unlock(&requests_lock);
+  if (join) pthread_join(prior, NULL);
+}
+
+static uint32_t retry_wait(Request *r, int64_t busy_until) {
+  uint32_t limit = limit_reached(r, busy_until);
+  if (limit) return limit;
+  // This also runs before engine initialization. sqlite3_sleep enters SQLite.
+  nanosleep(&(struct timespec){.tv_nsec = 1000000}, NULL);
+  return limit_reached(r, busy_until);
+}
+
+uint32_t bsq_cancel(uint64_t id) {
+  int64_t now = now_ms();
+  pthread_mutex_lock(&requests_lock);
+  Request *r = *find_request(id);
+  int found = r != NULL;
+  if (r) record_stop(r, now);
+  pthread_mutex_unlock(&requests_lock);
+  return found;
+}
+
+uint32_t bsq_release(uint64_t id) {
+  pthread_mutex_lock(&requests_lock);
+  Request **slot = find_request(id);
+  Request *r = *slot;
+  int release = r && r->phase == REQUEST_IDLE;
+  if (release) *slot = r->next;
+  pthread_mutex_unlock(&requests_lock);
+  if (release) free(r);
+  return release;
+}
+
+static uint32_t stop_error(ErrorOut err, uint32_t reason) {
+  return fail_code(err, reason, reason == BSQ_DEADLINE ? "request deadline" : "request cancelled");
+}
+
+static void unpin(Request *r) {
+  pthread_mutex_lock(&requests_lock);
+  r->phase = REQUEST_IDLE;
+  pthread_mutex_unlock(&requests_lock);
+}
+
+static uint32_t pin(uint64_t id, ErrorOut err, Request **out) {
+  pthread_mutex_lock(&requests_lock);
+  Request *r = *find_request(id);
+  if (r && r->phase == REQUEST_IDLE) r->phase = REQUEST_PINNED;
+  else r = NULL;
+  pthread_mutex_unlock(&requests_lock);
+  if (!r) return fail_code(err, BSQ_BAD_ARG, "invalid or active request");
+  *out = r;
+  return 0;
+}
+
+static uint32_t pin_live(uint64_t id, ErrorOut err, Request **out) {
+  uint32_t failure = pin(id, err, out);
+  if (failure) return failure;
+  uint32_t reason = stopped(*out);
+  if (reason) {
+    unpin(*out);
+    return stop_error(err, reason);
+  }
+  return 0;
+}
+
+typedef struct {
+  Request *request;
+  sqlite3 *db;
+  sqlite3_stmt *stepping;
+  int was_interrupted;
+  int busy_ms;
+  BsqSettings settings;
+  int64_t busy_until;
+  uint32_t wait_result;
+} Scope;
+
+static void leave_sql(Scope *s) {
+  disarm_interrupt(s->request);
+  bsq_restore_interrupt(s->db, s->was_interrupted);
+}
+
+// Check on both sides of timer startup. An expired request needs no
+// timer, and a short statement can commit before a new timer first runs.
+static uint32_t enter_sql(Scope *s) {
+  s->wait_result = 0;
+  if (stopped(s->request)) return SQLITE_INTERRUPT;
+  if (!arm_interrupt(s->request, s->db)) return BSQ_SESSION;
+  if (!stopped(s->request)) return SQLITE_OK;
+  leave_sql(s);
+  return SQLITE_INTERRUPT;
+}
+
+static int progress(void *arg) {
+  Scope *s = arg;
+  // SQLite can still call progress after a commit or a lock failure.
+  if (!stopped(s->request) || s->wait_result == SQLITE_BUSY) return 0;
+  return !s->stepping || !bsq_step_has_result(s->stepping);
+}
+
+// Two simultaneous first opens race in SQLite's mutex initialization and
+// the Unix VFS's randomnessPid. Publish both before allowing file opens.
+// A waiting request must be able to leave independently of the initializer.
+static uint32_t initialize_engine(Request *r, ErrorOut err, int64_t busy_until) {
+  enum { COLD, STARTING, READY };
+  static _Atomic int state = COLD;
+  while (atomic_load(&state) != READY) {
+    int expected = COLD;
+    if (atomic_compare_exchange_strong(&state, &expected, STARTING)) {
+      int rc = sqlite3_initialize();
+      if (rc != SQLITE_OK) {
+        atomic_store(&state, COLD);
+        return fail_db(err, NULL, rc);
+      }
+      unsigned char byte;
+      sqlite3_randomness(1, &byte);
+      atomic_store(&state, READY);
+      break;
+    }
+    if (expected == READY) break;
+    uint32_t limit = retry_wait(r, busy_until);
+    if (limit == SQLITE_BUSY) return fail_code(err, limit, "engine startup busy");
+    if (limit) return stop_error(err, limit);
+  }
+  uint32_t reason = r ? stopped(r) : 0;
+  return reason ? stop_error(err, reason) : 0;
+}
+
 // Serialize cold WAL index initialization (F2). Share one retry budget between
 // admission and SQLite contention. Never sleep holding the startup mutex.
-static uint32_t setup_session(sqlite3 *db, ErrorOut err, OpenOptions o) {
+static uint32_t setup_session(sqlite3 *db, ErrorOut err, OpenOptions o, Request *r, int64_t busy_until) {
   sqlite3_mutex *startup = sqlite3_mutex_alloc(SQLITE_MUTEX_STATIC_APP1);
-  int64_t start = now_ms();
-  if (start < 0) return fail_code(err, BSQ_SESSION, "startup clock unavailable");
+  // Even a zero busy budget allows the first attempt. On retries the wake
+  // check in retry_wait compares both cutoffs. A request-only check there
+  // could replace an earlier lock timeout with a later request deadline.
+  uint32_t reason = r ? stopped(r) : 0;
+  if (reason) return stop_error(err, reason);
   for (;;) {
     uint32_t rc;
     if (sqlite3_mutex_try(startup) == SQLITE_OK) {
@@ -251,11 +517,9 @@ static uint32_t setup_session(sqlite3 *db, ErrorOut err, OpenOptions o) {
       rc = fail_code(err, SQLITE_BUSY, "connection setup busy");
     }
     if ((rc & 255) != SQLITE_BUSY && (rc & 255) != SQLITE_LOCKED) return rc;
-    int64_t now = now_ms();
-    if (now < start || now - start >= o.busy_ms) return rc;
-    sqlite3_sleep(1);
-    now = now_ms();
-    if (now < start || now - start >= o.busy_ms) return rc;
+    uint32_t limit = retry_wait(r, busy_until);
+    if (limit == SQLITE_BUSY) return rc;
+    if (limit) return stop_error(err, limit);
   }
 }
 
@@ -285,7 +549,7 @@ static uint32_t verify_access(sqlite3 *db, ErrorOut err, uint32_t mode) {
   return 0;
 }
 
-uint64_t bsq_open_options(const uint8_t *path, size_t pn, uint32_t mode, uint32_t wal,
+static uint64_t open_options(Request *r, const uint8_t *path, size_t pn, uint32_t mode, uint32_t wal,
                           uint32_t sync, uint32_t fk, uint32_t busy_ms, uint8_t *error, size_t cap) {
   ErrorOut err = {error, cap};
   if (!path || pn == 0 || pn > 4000 || memchr(path, 0, pn) || mode > BSQ_IMMUTABLE) {
@@ -301,6 +565,10 @@ uint64_t bsq_open_options(const uint8_t *path, size_t pn, uint32_t mode, uint32_
     fail_code(err, BSQ_BAD_ARG, "bad session options");
     return 0;
   }
+  int64_t start = now_ms();
+  if (start < 0) { fail_code(err, BSQ_SESSION, "startup clock unavailable"); return 0; }
+  int64_t busy_until = start + busy_ms;
+  if (initialize_engine(r, err, busy_until)) return 0;
   char *p = open_db_path(path, pn, mode == BSQ_IMMUTABLE);
   if (!p) { fail_code(err, BSQ_NO_MEMORY, "out of memory"); return 0; }
   int flags = read_only(mode) ? SQLITE_OPEN_READONLY : SQLITE_OPEN_READWRITE;
@@ -312,19 +580,55 @@ uint64_t bsq_open_options(const uint8_t *path, size_t pn, uint32_t mode, uint32_
   free(p);
   if (rc != SQLITE_OK) { fail_db(err, db, rc); sqlite3_close(db); return 0; }
   OpenOptions options = {mode, wal, sync, fk, busy_ms};
+  // Count private handles too. A concurrent last close must not retire
+  // the timer while this open is still running its setup script.
+  pthread_mutex_lock(&requests_lock);
+  ++connections;
+  pthread_mutex_unlock(&requests_lock);
   // A retried BUSY must never escape through a successful open's snapshot.
   uint8_t scratch[BSQ_ERROR_SIZE] = {0};
   ErrorOut pending = {scratch, sizeof scratch};
   uint32_t failure = verify_access(db, pending, mode);
-  if (!failure) failure = setup_session(db, pending, options);
+  if (!failure && !r) failure = setup_session(db, pending, options, NULL, busy_until);
+  if (!failure && r) {
+    Scope scope = {.request = r, .db = db};
+    failure = enter_sql(&scope);
+    if (!failure) {
+      // Each short setup statement can clear an earlier interrupt.
+      sqlite3_progress_handler(db, 1, progress, &scope);
+      failure = setup_session(db, pending, options, r, busy_until);
+      sqlite3_progress_handler(db, 0, NULL, NULL);
+      leave_sql(&scope);
+    } else if (failure == BSQ_SESSION) {
+      fail_code(pending, failure, "cannot start request timer");
+    }
+    uint32_t reason = stopped(r);
+    if (reason && (!failure || failure == SQLITE_INTERRUPT))
+      failure = stop_error(pending, reason);
+  }
   // Reading page one during setup can reveal an unsupported write format.
   if (!failure) failure = verify_access(db, pending, mode);
   if (failure) {
     fail_code(err, failure, (const char *)scratch + sizeof(uint32_t));
     sqlite3_close_v2(db);
+    connection_closed();
     return 0;
   }
   return (uint64_t)(uintptr_t)db;
+}
+
+uint64_t bsq_open_options(const uint8_t *path, size_t pn, uint32_t mode, uint32_t wal,
+                          uint32_t sync, uint32_t fk, uint32_t busy_ms, uint8_t *error, size_t cap) {
+  return open_options(NULL, path, pn, mode, wal, sync, fk, busy_ms, error, cap);
+}
+
+uint64_t bsq_open_request(uint64_t id, const uint8_t *path, size_t pn, uint32_t mode, uint32_t wal,
+                          uint32_t sync, uint32_t fk, uint32_t busy_ms, uint8_t *error, size_t cap) {
+  Request *r;
+  if (pin_live(id, (ErrorOut){error, cap}, &r)) return 0;
+  uint64_t h = open_options(r, path, pn, mode, wal, sync, fk, busy_ms, error, cap);
+  unpin(r);
+  return h;
 }
 
 uint64_t bsq_open(const uint8_t *path, size_t pn, uint32_t mode, uint8_t *error, size_t cap) {
@@ -335,6 +639,7 @@ uint64_t bsq_open(const uint8_t *path, size_t pn, uint32_t mode, uint8_t *error,
 uint32_t bsq_close(uint64_t h, uint8_t *error, size_t cap) {
   ErrorOut err = {error, cap};
   int rc = sqlite3_close_v2((sqlite3 *)(uintptr_t)h);
+  if (h && rc == SQLITE_OK) connection_closed();
   return rc == SQLITE_OK ? 0 : fail_db(err, NULL, rc);
 }
 
@@ -397,6 +702,180 @@ uint32_t bsq_step(uint64_t s, uint8_t *error, size_t cap) {
   int rc = sqlite3_step(st);
   if (rc == SQLITE_ROW || rc == SQLITE_DONE) return (uint32_t)rc;
   return fail_db(err, sqlite3_db_handle(st), rc);
+}
+
+static int wait_busy(void *arg, int count) {
+  Scope *s = arg;
+  if (!count) s->busy_until = now_ms() + s->busy_ms;
+  s->wait_result = retry_wait(s->request, s->busy_until);
+  // Returning zero alone lets a blocked TRUNCATE fall back to PASSIVE.
+  if (s->stepping && s->wait_result && stopped(s->request)) sqlite3_interrupt(s->db);
+  return !s->wait_result;
+}
+
+static void attach(Scope *s, Request *r, sqlite3 *db) {
+  *s = (Scope){.request = r, .db = db, .was_interrupted = sqlite3_is_interrupted(db)};
+  sqlite3_progress_handler(db, 512, progress, s);
+  s->busy_ms = bsq_busy_scope(db, wait_busy, s);
+  bsq_watch_settings(db, &s->settings);
+}
+
+// A later signal cannot reclassify an earlier BUSY or LOCKED failure.
+static uint32_t interruption(Scope *s, uint32_t rc) {
+  if (rc == SQLITE_INTERRUPT) return stopped(s->request);
+  if (((rc & 255) == SQLITE_BUSY || (rc & 255) == SQLITE_LOCKED) &&
+      s->wait_result != SQLITE_BUSY) return s->wait_result;
+  return 0;
+}
+
+static int cancel_step(sqlite3_stmt *st) {
+  // Only re-enter a write paused on a row. Stepping a halted VM would
+  // automatically reset it and could repeat a completed write.
+  if (sqlite3_stmt_busy(st) && sqlite3_data_count(st) && !sqlite3_stmt_readonly(st))
+    return bsq_interrupt_row(st);
+  return SQLITE_INTERRUPT;
+}
+
+static uint32_t step_request(Scope *s, sqlite3_stmt *st) {
+  // Only a final halt remains after an acknowledged PRAGMA row. The timer
+  // must not turn this completed operation into a failed one.
+  int halt = bsq_pragma_halt(st);
+  if (!halt) {
+    uint32_t failure = enter_sql(s);
+    if (failure) {
+      // A paused write must not commit during cleanup even on timer failure.
+      int rc = cancel_step(st);
+      return failure == BSQ_SESSION ? failure : (uint32_t)rc;
+    }
+  }
+  s->stepping = st;
+  s->wait_result = 0;
+  int rc = sqlite3_step(st);
+  if (!halt) leave_sql(s);
+  s->stepping = NULL;
+  if (rc == SQLITE_ROW) {
+    // wal_checkpoint encodes BUSY in a row, including a cancelled wait.
+    if (s->wait_result) return s->wait_result == SQLITE_BUSY ? SQLITE_ROW : SQLITE_INTERRUPT;
+    if (stopped(s->request) && !bsq_step_has_result(st)) return cancel_step(st);
+  }
+  return rc;
+}
+
+static void detach(Scope *s, int success, sqlite3_stmt *prepared) {
+  sqlite3_progress_handler(s->db, 0, NULL, NULL);
+  bsq_end_settings(&s->settings, success, prepared);
+  bsq_busy_scope(s->db, NULL, NULL);
+  unpin(s->request);
+}
+
+// Capture diagnostics before restoring callbacks. Never turn a successful
+// commit into a cancellation if the signal races with completion.
+static uint32_t finish_request(Scope *s, ErrorOut err, uint32_t rc) {
+  uint32_t result = rc;
+  int success = rc == SQLITE_OK || rc == SQLITE_DONE || rc == SQLITE_ROW;
+  if (rc == BSQ_SESSION) {
+    result = fail_code(err, rc, "cannot start request timer");
+  } else if (rc == SQLITE_INTERRUPT && s->wait_result == SQLITE_BUSY) {
+    // The session limit won, then interruption aborted passive backfill.
+    // SQLite produced no checkpoint row. Report the earlier contention.
+    result = fail_code(err, SQLITE_BUSY, sqlite3_errstr(SQLITE_BUSY));
+  } else if (!success) {
+    uint32_t reason = interruption(s, rc);
+    if (reason) result = stop_error(err, reason);
+    else result = fail_db(err, s->db, rc);
+  }
+  detach(s, success, NULL);
+  return result;
+}
+
+uint32_t bsq_step_request(uint64_t id, uint64_t handle, uint8_t *error, size_t cap) {
+  ErrorOut err = {error, cap};
+  Request *r;
+  uint32_t failure = pin(id, err, &r);
+  if (failure) return failure;
+  sqlite3_stmt *st = (sqlite3_stmt *)(uintptr_t)handle;
+  sqlite3 *db = sqlite3_db_handle(st);
+  LOCK_DB(db);
+  Scope s;
+  attach(&s, r, db);
+  return finish_request(&s, err, step_request(&s, st));
+}
+
+uint64_t bsq_prepare_request(uint64_t id, uint64_t h, const uint8_t *sql, size_t n,
+                             uint8_t *error, size_t cap) {
+  ErrorOut err = {error, cap};
+  Request *r;
+  if (pin_live(id, err, &r)) return 0;
+  sqlite3 *db = (sqlite3 *)(uintptr_t)h;
+  LOCK_DB(db);
+  Scope s;
+  attach(&s, r, db);
+  uint32_t failure = enter_sql(&s);
+  if (failure) {
+    finish_request(&s, err, failure);
+    return 0;
+  }
+  uint64_t st = bsq_prepare(h, sql, n, error, cap);
+  leave_sql(&s);
+  if (!st) {
+    uint32_t reason = interruption(&s, bsq_error_code(error, cap));
+    if (reason) stop_error(err, reason);
+  } else {
+    uint32_t reason = stopped(r);
+    if (reason) {
+      sqlite3_finalize((sqlite3_stmt *)(uintptr_t)st);
+      st = 0;
+      stop_error(err, reason);
+    }
+  }
+  // Restore now so abandoning the statement needs no special cleanup.
+  detach(&s, 0, (sqlite3_stmt *)(uintptr_t)st);
+  return st;
+}
+
+// Check between statements too. Short statements can finish without a
+// progress callback, and PRAGMA busy_timeout can replace the busy handler.
+uint32_t bsq_exec_request(uint64_t id, uint64_t h, const uint8_t *sql, size_t n,
+                          uint8_t *error, size_t cap) {
+  ErrorOut err = {error, cap};
+  if (n > INT_MAX) return fail_code(err, BSQ_BAD_ARG, "script too long");
+  Request *r;
+  uint32_t failure = pin_live(id, err, &r);
+  if (failure) return failure;
+  char *script = cstring(sql, n);
+  if (!script) {
+    unpin(r);
+    return fail_code(err, BSQ_NO_MEMORY, "out of memory");
+  }
+  sqlite3 *db = (sqlite3 *)(uintptr_t)h;
+  LOCK_DB(db);
+  Scope s;
+  attach(&s, r, db);
+  const char *p = script;
+  uint32_t rc = SQLITE_OK;
+  // Don't prepare an empty tail. An interrupt during tokenization after
+  // the last commit must not turn that commit into a failed script.
+  while (bsq_first_token(p)) {
+    s.settings.kind = 0; // Never undo a completed prefix of the script.
+    rc = enter_sql(&s);
+    if (rc) break;
+    sqlite3_stmt *st = NULL;
+    const char *tail;
+    rc = sqlite3_prepare_v2(db, p, -1, &st, &tail);
+    leave_sql(&s);
+    if (rc) break;
+    p = tail;
+    if (!st) continue;
+    s.busy_ms = bsq_busy_scope(db, wait_busy, &s);
+    do {
+      rc = step_request(&s, st);
+    } while (rc == SQLITE_ROW);
+    int finish = sqlite3_finalize(st);
+    if (rc == SQLITE_DONE) rc = finish;
+    if (rc) break;
+  }
+  free(script);
+  return finish_request(&s, err, rc);
 }
 
 // Parameters are numbered from 1, as in SQLite.
