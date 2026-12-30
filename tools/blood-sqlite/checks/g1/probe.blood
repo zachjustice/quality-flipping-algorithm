@@ -1,0 +1,9 @@
+/// Test only. G1.sh adds this to a scratch copy of the library.
+namespace bloody_sqlite_capi
+
+@export("bsqlite_v1_probe")
+pub fn exec_then_trap(db: u64, sql: [u8], mut err: [u8]) -> u32 needs { bloody_sqlite.DbHandles } {
+    let rc = bloody_sqlite.DbHandles.exec(0, db, sql, mut err)
+    assert rc != 0
+    rc
+}

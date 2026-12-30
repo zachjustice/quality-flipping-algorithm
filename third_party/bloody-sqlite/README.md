@@ -32,6 +32,18 @@ measured numbers and what each supports.
 - change SQLite's compile options from Blood; they are fixed in `src/c/db_sqlite.c`;
 - avoid the C compiler and linker for its implementation.
 
+## C library
+
+`capi/` exports the driver as a shared library for C and cgo. Build it from this directory with
+
+```sh
+blood build capi --release --cdylib --emit-header bsqlite_v1.h -o libbsqlite_v1.dylib   # .so on Linux
+```
+
+Include `capi/bsqlite_client.h` and call its `bsqlite_*` functions. That header states the rules for threads,
+handles, buffers and traps. The library exports only `bsqlite_v1_*` and Blood's thread and trap functions.
+`capi/bsqlite_v1.h` is the generated header, kept in the source tree so that a change to the ABI shows up in review.
+
 ## Compared with bsqlite
 
 `bench/run.sh` builds both in a temporary workspace and runs the same workload with the same SQL: WAL,

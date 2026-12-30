@@ -4,7 +4,7 @@ Package {
     ffi: Ffi {
         symbols: ["bsq_*"]
         common: Link {
-            c_sources: ["src/c/db_flat.c", "src/c/db_sqlite.c"]
+            c_sources: ["src/c/db_flat.c", "src/c/db_handle.c", "src/c/db_sqlite.c"]
             include_dirs: ["vendor/sqlite"]
             c_flags: ["-O3", "-w"]
         }

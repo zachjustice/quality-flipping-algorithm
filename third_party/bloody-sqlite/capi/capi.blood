@@ -1,0 +1,144 @@
+/// The C ABI, version 1. C callers include bsqlite_client.h, which pairs each call with thread entry and the trap
+/// check. Bump REVISION when a released function changes meaning. A changed signature or a removed function needs
+/// new names (v2), so that an old client fails to link instead of calling the wrong thing.
+///
+/// A result of 0 always means the call trapped. Success is 101, or 100 for a row. SQLite's extended codes and the
+/// wrapper's own (bit 31) are failures. Every buffer belongs to the caller and is only used during the call.
+namespace bloody_sqlite_capi
+
+priv const REVISION: u32 = 1
+priv const DONE: u32 = 101
+priv const BAD_HANDLE: u32 = 0x8000_03F5 // wrapper error 1013
+
+priv fn status(rc: u32) -> u32 { if rc == 0 { DONE } else { rc } }
+
+@export("bsqlite_v1_revision")
+pub fn revision() -> u32 { REVISION }
+
+/// Returns the length of SQLite's version text and writes what fits.
+@export("bsqlite_v1_sqlite_version")
+pub fn sqlite_version(mut out: [u8]) -> u32 needs { bloody_sqlite.DbHandles } {
+    bloody_sqlite.DbHandles.version(mut out)
+}
+
+/// One budget for all calls that name this request. Release it after the last.
+@export("bsqlite_v1_request_start")
+pub fn request_start(timeout_ms: u32, mut id: [u64]) -> u32 needs { bloody_sqlite.DbHandles } {
+    if id.len() != 1 { return 0x8000_03E9 }
+    id[0] = bloody_sqlite.DbHandles.request(timeout_ms)
+    if id[0] == 0 { 0x8000_0007 } else { DONE }
+}
+
+/// Safe from any thread at any time. Fails if the request was released.
+@export("bsqlite_v1_request_cancel")
+pub fn request_cancel(id: u64) -> u32 needs { bloody_sqlite.DbHandles } {
+    if bloody_sqlite.DbHandles.cancel(id) == 0 { BAD_HANDLE } else { DONE }
+}
+
+/// Fails if the request was released before or a call is still using it.
+@export("bsqlite_v1_request_release")
+pub fn request_release(id: u64) -> u32 needs { bloody_sqlite.DbHandles } {
+    if bloody_sqlite.DbHandles.release(id) == 0 { BAD_HANDLE } else { DONE }
+}
+
+// The bridge also has a mode without durability for disposable files. It has
+// no number here.
+priv fn bridge_mode(mode: u32) -> u32 {
+    match mode {
+        0 => 0, // create
+        1 => 1, // live, read-only
+        2 => 3, // existing, read/write
+        3 => 4, // immutable
+        _ => std.u32.MAX,
+    }
+}
+
+@export("bsqlite_v1_open")
+pub fn open(request: u64, path: [u8], mode: u32, wal: u32, synchronous: u32, foreign_keys: u32, busy_ms: u32, mut handle: [u64], mut err: [u8]) -> u32 needs { bloody_sqlite.DbHandles } {
+    status(bloody_sqlite.DbHandles.open(request, path, bridge_mode(mode), wal, synchronous, foreign_keys, busy_ms, mut handle, mut err))
+}
+
+/// Ends the connection and every statement on it, also when it reports SQLITE_BUSY for unfinished statements.
+@export("bsqlite_v1_close")
+pub fn close(db: u64, mut err: [u8]) -> u32 needs { bloody_sqlite.DbHandles } {
+    status(bloody_sqlite.DbHandles.close(db, mut err))
+}
+
+/// Final for the process. Cancels all requests, waits up to `wait_ms` for running calls and closes every connection,
+/// rolling back what was not committed. SQLITE_BUSY means calls were still running: call it again.
+@export("bsqlite_v1_shutdown")
+pub fn shutdown(wait_ms: u32, mut err: [u8]) -> u32 needs { bloody_sqlite.DbHandles } {
+    status(bloody_sqlite.DbHandles.shutdown(wait_ms, mut err))
+}
+
+/// Runs every statement of a script without parameters.
+@export("bsqlite_v1_exec")
+pub fn exec(request: u64, db: u64, sql: [u8], mut err: [u8]) -> u32 needs { bloody_sqlite.DbHandles } {
+    status(bloody_sqlite.DbHandles.exec(request, db, sql, mut err))
+}
+
+/// Writes four numbers: inside a transaction, some statement stopped before its end, rows changed, last rowid.
+@export("bsqlite_v1_state")
+pub fn state(db: u64, mut out: [i64], mut err: [u8]) -> u32 needs { bloody_sqlite.DbHandles } {
+    status(bloody_sqlite.DbHandles.state(db, mut out, mut err))
+}
+
+@export("bsqlite_v1_prepare")
+pub fn prepare(request: u64, db: u64, sql: [u8], mut stmt: [u64], mut err: [u8]) -> u32 needs { bloody_sqlite.DbHandles } {
+    status(bloody_sqlite.DbHandles.prepare(request, db, sql, mut stmt, mut err))
+}
+
+/// Ends the statement even when it reports the statement's last error.
+@export("bsqlite_v1_finalize")
+pub fn finalize(stmt: u64, mut err: [u8]) -> u32 needs { bloody_sqlite.DbHandles } {
+    status(bloody_sqlite.DbHandles.finalize(stmt, mut err))
+}
+
+/// Clears the bindings too. Reports the statement's last error, but resets it anyway.
+@export("bsqlite_v1_reset")
+pub fn reset(stmt: u64, mut err: [u8]) -> u32 needs { bloody_sqlite.DbHandles } {
+    status(bloody_sqlite.DbHandles.reset(stmt, mut err))
+}
+
+@export("bsqlite_v1_clear_bindings")
+pub fn clear_bindings(stmt: u64, mut err: [u8]) -> u32 needs { bloody_sqlite.DbHandles } {
+    status(bloody_sqlite.DbHandles.clear_bindings(stmt, mut err))
+}
+
+@export("bsqlite_v1_step")
+pub fn step(request: u64, stmt: u64, mut err: [u8]) -> u32 needs { bloody_sqlite.DbHandles } {
+    status(bloody_sqlite.DbHandles.step(request, stmt, mut err))
+}
+
+/// Completes an INSERT, UPDATE or DELETE and resets it. Writes two numbers: rows changed, last rowid.
+@export("bsqlite_v1_run_write")
+pub fn run_write(request: u64, stmt: u64, mut out: [i64], mut err: [u8]) -> u32 needs { bloody_sqlite.DbHandles } {
+    status(bloody_sqlite.DbHandles.run_write(request, stmt, mut out, mut err))
+}
+
+/// Writes two numbers: parameters, columns.
+@export("bsqlite_v1_shape")
+pub fn shape(stmt: u64, mut out: [u32], mut err: [u8]) -> u32 needs { bloody_sqlite.DbHandles } {
+    status(bloody_sqlite.DbHandles.shape(stmt, mut out, mut err))
+}
+
+/// Binds slot `i`, counted from 1, by SQLite storage class: 1 integer in `number`, 2 real as its bits in `number`,
+/// 3 text and 4 blob in `bytes`, 5 NULL. SQLite copies the bytes.
+@export("bsqlite_v1_bind")
+pub fn bind(stmt: u64, i: u32, storage: u32, number: i64, bytes: [u8], mut err: [u8]) -> u32 needs { bloody_sqlite.DbHandles } {
+    status(bloody_sqlite.DbHandles.bind(stmt, i, storage, number, bytes, mut err))
+}
+
+/// Reads column `c`, counted from 0, of the current row. `cell` gets the storage class and then the integer, the bits
+/// of the real, or the whole length of the text or blob. `bytes` gets as much of that as fits. Ask again with a larger
+/// buffer if it did not.
+@export("bsqlite_v1_column")
+pub fn column(stmt: u64, c: u32, mut cell: [i64], mut bytes: [u8], mut err: [u8]) -> u32 needs { bloody_sqlite.DbHandles } {
+    status(bloody_sqlite.DbHandles.column(stmt, c, mut cell, mut bytes, mut err))
+}
+
+/// The same for a column's name. It is available before the first step.
+@export("bsqlite_v1_column_name")
+pub fn column_name(stmt: u64, c: u32, mut length: [u64], mut bytes: [u8], mut err: [u8]) -> u32 needs { bloody_sqlite.DbHandles } {
+    status(bloody_sqlite.DbHandles.column_name(stmt, c, mut length, mut bytes, mut err))
+}

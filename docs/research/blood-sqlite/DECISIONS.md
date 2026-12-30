@@ -504,3 +504,57 @@ it may be damaged and must not be reopened.
 Run `bash tools/blood-sqlite/checks/F8.sh` with S2 prerequisites. It checks
 locks and stored rows from a second connection, repeats that with SQLite's
 internal assertions enabled, then runs the offline Blood gate.
+
+## G1 • C ABI
+
+`third_party/bloody-sqlite/capi` builds `libbsqlite_v1`. Clients include
+`bsqlite_client.h`, whose wrappers pair each export with thread entry, the trap
+check and leave. The version is in the library and symbol names, so a client of
+another version fails to link or load. Changing a released signature needs v2.
+`bsqlite_revision` tells compatible builds apart. The gate compares the
+generated header with the checked-in one and the exported symbols with both.
+
+Blood has no global mutable state and an export cannot keep a linear Db between
+calls, so the handle table is in C, in `src/c/db_handle.c`. The exports are thin.
+Db and Stmt keep their raw pointers, since the Blood compiler already prevents
+their misuse.
+
+- **Handles** are numbers that are looked up, never dereferenced. A slot's
+  44-bit generation makes each number unique for the life of the process. A slot
+  that runs out is retired. The table holds 262,144 live handles.
+- **One call per connection.** A second one gets wrapper error 1014 at once and
+  does nothing. Waiting would hide a client bug. database/sql already
+  serializes, so G2 should never see it. Requests stay the way to cancel from
+  another thread.
+- **Close** ends the connection's statements too, so their handles return 1013
+  afterwards. That differs from the Blood API, where a retired statement still
+  has to be finalized. Statements left open still make close report SQLITE_BUSY.
+- **Results.** A trapped export returns 0, so 0 never means success here.
+  Success is 101, or 100 for a row. A trap becomes wrapper error 1016 with an
+  unknown outcome. Treat the connection as bad and never repeat the call. The
+  busy mark is set and cleared inside one C call, so a trap cannot leave a
+  connection stuck, and closing it still rolls back and frees its locks.
+- **Buffers** belong to the caller and are used only during the call. SQL, paths
+  and bindings are copied. A short output buffer gets what fits and the whole
+  length. No pointer into SQLite crosses the boundary.
+- **Shutdown** is final for the process. It refuses new calls, cancels all
+  requests, waits for running calls up to a limit and closes everything. Calls
+  without a request cannot be stopped, so give each long call one. Pools close
+  their own connections and do not need it.
+
+The private mode without durability has no number in the ABI. A column call
+returns storage class and value together. Fetching several cells or rows per call
+was left out, G2 should measure crossings first.
+
+Two SQLite copies in one process drop each other's POSIX file locks. Tests that
+read a file with modernc must first close every Blood handle on it. The same
+holds for any process that links both drivers.
+
+20,000 to 50,000 calls, each on a new OS thread and half of them trapping, left
+peak RSS at about 22 MB. It was the same without the leave call, so this shows no
+leak but does not prove that leave frees anything.
+
+Run `bash tools/blood-sqlite/checks/G1.sh` with the F2 prerequisites, Go and the
+module cache. It stresses the table under ThreadSanitizer and AddressSanitizer,
+runs the Go tests in `checks/g1` against the release library, repeats a trap
+after SQLite's work in a test-only build and ends with S2.

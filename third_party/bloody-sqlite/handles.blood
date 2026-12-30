@@ -1,0 +1,28 @@
+/// Checked handles for foreign callers, see src/c/db_handle.c and capi/. Blood code uses Db and Stmt instead,
+/// where the compiler does this work.
+namespace bloody_sqlite
+
+/// Handles are looked up, never dereferenced, so any number is safe to pass. Every call returns 0, 100 for a row,
+/// 101 when a step is done, or an error code as in DbError. `err` holds at least 516 bytes. `request` is an ID from
+/// `request` or 0. A connection takes one call at a time and refuses a second one with wrapper error 1014.
+extern service DbHandles {
+    fn request(timeout_ms: u32) -> u64 = "bsq_request"
+    fn cancel(id: u64) -> u32 = "bsq_cancel"
+    fn release(id: u64) -> u32 = "bsq_release"
+    fn version(mut out: [u8]) -> u32 = "bsq_version"
+    fn open(request: u64, path: [u8], mode: u32, wal: u32, sync: u32, fk: u32, busy_ms: u32, mut out: [u64], mut err: [u8]) -> u32 = "bsq_h_open"
+    fn close(h: u64, mut err: [u8]) -> u32 = "bsq_h_close"
+    fn shutdown(wait_ms: u32, mut err: [u8]) -> u32 = "bsq_h_shutdown"
+    fn exec(request: u64, h: u64, sql: [u8], mut err: [u8]) -> u32 = "bsq_h_exec"
+    fn state(h: u64, mut out: [i64], mut err: [u8]) -> u32 = "bsq_h_state"
+    fn prepare(request: u64, h: u64, sql: [u8], mut out: [u64], mut err: [u8]) -> u32 = "bsq_h_prepare"
+    fn finalize(s: u64, mut err: [u8]) -> u32 = "bsq_h_finalize"
+    fn reset(s: u64, mut err: [u8]) -> u32 = "bsq_h_reset"
+    fn clear_bindings(s: u64, mut err: [u8]) -> u32 = "bsq_h_clear_bindings"
+    fn step(request: u64, s: u64, mut err: [u8]) -> u32 = "bsq_h_step"
+    fn run_write(request: u64, s: u64, mut out: [i64], mut err: [u8]) -> u32 = "bsq_h_run_write"
+    fn shape(s: u64, mut out: [u32], mut err: [u8]) -> u32 = "bsq_h_shape"
+    fn bind(s: u64, i: u32, storage: u32, number: i64, bytes: [u8], mut err: [u8]) -> u32 = "bsq_h_bind"
+    fn column(s: u64, c: u32, mut cell: [i64], mut bytes: [u8], mut err: [u8]) -> u32 = "bsq_h_column"
+    fn column_name(s: u64, c: u32, mut length: [u64], mut bytes: [u8], mut err: [u8]) -> u32 = "bsq_h_column_name"
+}

@@ -1,0 +1,5 @@
+Package {
+    name: "bloody_sqlite_capi"
+    deps: [Dep { name: "bloody_sqlite", source: .Path { path: ".." }, allow_ffi: true }]
+    ffi: Ffi { symbols: ["bsqlite_v1_*"] }
+}

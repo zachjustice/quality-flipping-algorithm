@@ -14,6 +14,7 @@
 #include <string.h>
 #include <limits.h>
 #include "../../vendor/sqlite/sqlite3.h"
+#include "db_flat.h"
 #include "db_request.h"
 #ifdef _WIN32
 #include "win.h"
@@ -22,16 +23,12 @@
 #endif
 
 // SQLite returns nonnegative signed ints. Keep its extended result intact.
-#define BSQ_WRAPPER_BIT UINT32_C(0x80000000)
-#define BSQ_WRAPPER(n) (BSQ_WRAPPER_BIT | (n))
-#define BSQ_NO_MEMORY BSQ_WRAPPER(7) // allocation in this bridge
-#define BSQ_BAD_ARG BSQ_WRAPPER(1001)     // a null or too long argument, or a mode that does not exist
+// db_flat.h tags wrapper failures with bit 31.
 #define BSQ_BAD_SHAPE BSQ_WRAPPER(1002)   // values that do not fit the statement: wrong count, or offsets out of order
 #define BSQ_NO_STATEMENT BSQ_WRAPPER(1003) // the text holds no statement (only spaces or a comment)
 
 // Blood supplies a fresh byte slice per operation. Use memcpy because it may be unaligned.
 // The snapshot is valid after cleanup and independent of the thread and connection.
-enum { BSQ_ERROR_SIZE = sizeof(uint32_t) + 512 };
 typedef struct { uint8_t *data; size_t len; } ErrorOut;
 
 static uint32_t fail_code(ErrorOut err, uint32_t code, const char *text) {
@@ -391,6 +388,14 @@ uint32_t bsq_cancel(uint64_t id) {
   if (r) record_stop(r, now);
   pthread_mutex_unlock(&requests_lock);
   return found;
+}
+
+// For shutdown. Requests started later are not affected.
+void bsq_cancel_all(void) {
+  int64_t now = now_ms();
+  pthread_mutex_lock(&requests_lock);
+  for (Request *r = requests; r; r = r->next) record_stop(r, now);
+  pthread_mutex_unlock(&requests_lock);
 }
 
 uint32_t bsq_release(uint64_t id) {
@@ -1252,6 +1257,22 @@ uint32_t bsq_bind_bytes(uint64_t h, uint32_t i, const uint8_t *p, size_t n, uint
 uint32_t bsq_column_count(uint64_t handle) {
   Statement *s = statement(handle);
   return s->vm ? sqlite3_column_count(s->vm) : 0;
+}
+
+// Available before stepping, like the count. Returns the whole length.
+uint32_t bsq_column_name(uint64_t handle, uint32_t c, uint8_t *out, size_t cap, uint8_t *error, size_t len) {
+  Statement *s = statement(handle);
+  ErrorOut err = {error, len};
+  if (!s->vm) return retired(err), 0;
+  LOCK_DB(sqlite3_db_handle(s->vm));
+  if (c >= (uint32_t)sqlite3_column_count(s->vm)) {
+    fail_code(err, SQLITE_RANGE, sqlite3_errstr(SQLITE_RANGE));
+    return 0;
+  }
+  const char *name = sqlite3_column_name(s->vm, (int)c);
+  if (name) return put(name, strlen(name), out, cap);
+  fail_code(err, SQLITE_NOMEM, sqlite3_errstr(SQLITE_NOMEM));
+  return 0;
 }
 
 static int column_ready(Statement *s, uint32_t c, ErrorOut err) {
