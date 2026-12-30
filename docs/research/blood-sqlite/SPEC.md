@@ -22,7 +22,9 @@ After the G2 functional tests, run `bash -euo pipefail tools/blood-sqlite/checks
 
 ## Proposed performance budget
 
-Run README V4 on an idle Linux amd64 host with identical durability, preload, concurrency and limits. Alternate the order over at least five paired runs after warmup. Record raw results, sample counts and host details. Use at least 1,000 requests per measured latency distribution. Compare median paired ratios per workload. Fail on p95 or p99 latency or peak RSS above 1.10 times reference, throughput below 0.95 times reference, incorrect results or unbounded growth. Treat an unavailable or noisy baseline as unresolved. These are starting budgets chosen for this project. Record changes with maintainer approval, never loosen them to clear a failure.
+Run README V4 natively on an idle macOS arm64 or Linux amd64 host with identical durability, preload, concurrency and limits. Alternate the order over at least five paired runs after warmup. Record raw results, sample counts and host details. Use at least 1,000 requests per measured latency distribution. Compare median paired ratios per workload. Fail on p95 or p99 latency or peak RSS above 1.10 times reference, throughput below 0.95 times reference, incorrect results or unbounded growth. Treat an unavailable or noisy baseline as unresolved. These are starting budgets chosen for this project. Record changes with maintainer approval, never loosen them to clear a failure.
+
+The maintainer approved macOS arm64 as a V4 host on Dec 30, 2026. The limits did not change. On macOS, time optimized builds of the same source as the Linux bundles. Linux amd64 correctness must still pass, in a local container if needed, but timings taken under emulation are not evidence. Native Linux amd64 speed stays unmeasured until V4 also passes on an idle native Linux amd64 host. That pass is required before the candidate is used in production. Say so in the V4 report and list it as an activation prerequisite in the release runbook.
 
 ## Verification protocol
 

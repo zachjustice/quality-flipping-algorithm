@@ -26,7 +26,7 @@ Apply SPEC.md to every row. Completion lives in PROGRESS.md.
 | V1 | A3 | Differential SQL and schema parity, all retained goldens including v59 and later, supported migrations, owner isolation and full Go reference vs candidate tests. |
 | V2 | A3 | Crash, contention, WAL interoperability and fault-injection suite. |
 | V3 | A4 | Backup, restore, account deletion and privacy parity suite. |
-| P1 | V1 V2 V3 | Produce reproducible Linux amd64 candidate and Go fallback bundles, CI matrix, notices and rollback instructions. Keep current deployment selection unchanged. |
-| V4 | P1 | Compare release builds under equal durability per README. Commit reproducible data and enforce the SPEC.md thresholds. Fix regressions and rerun correctness checks. |
+| P1 | V1 V2 V3 | Produce reproducible Linux amd64 candidate and Go fallback bundles, CI matrix, notices and rollback instructions. Run the driver and CLI checks on Linux amd64, using a local container if needed. Workers without Docker report that step as not run and leave it to the controller's P1.sh. Keep current deployment selection unchanged. |
+| V4 | P1 | Compare release builds under equal durability per README, natively on a host SPEC.md allows. Commit reproducible data and enforce the SPEC.md thresholds. Fix regressions and rerun correctness checks. |
 | P2 | V4 | Run the packaged web and CLI journeys, verify actual backend selection and exercise rollback on shared synthetic databases. Add the release rehearsal required by SPEC.md. |
 | END | P2 | Audit from a clean build. Close outstanding findings, provide a release runbook with evidence, and pass every check again including both full suites. Stop before publishing or deploying. |
