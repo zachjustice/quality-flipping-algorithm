@@ -794,3 +794,44 @@ for which its allocator asks the system for memory on every row.
 Run `bash tools/blood-sqlite/checks/A3.sh` with G2's prerequisites on an idle
 native machine. Its last step takes five to ten minutes. Results and rules are in
 `tools/blood-sqlite/perf/README.md`. Linux amd64 has not been run.
+
+## A4 • Operations and export
+
+Backup, restore, deletion, administration and the research export needed no
+change. Their SQL runs through Blood as it is, on the connections A2 left
+pinned. A4 adds tests of what they had left to chance, on both drivers, and
+runs the compiled commands.
+
+**Copies.** `internal/journal/operations_test.go` damages, cancels and blocks
+real copies where earlier tests injected an error. A snapshot has the commits
+that are only in the WAL, which a copy of the main file lacks. The target of
+`VACUUM INTO` stays a bound value, so quotes in its path are harmless. A copy
+that ends early or fails quick_check is removed if it is a snapshot and kept if
+it is the backup of an upgrade. A restored copy fails its check while a reader
+keeps frames in the WAL, after the busy timeout of five seconds.
+
+**A failed export** closes its connection, and that is what ends the attachment
+and the temporary tables. The DROP and DETACH before it are best effort. When a
+context ends inside the transaction, database/sql may still be rolling back
+while they run, and then they can fail. Nobody else gets that connection, so this was
+left as it is. The test counts open files instead of looking for the tables. A
+snapshot beside an open journal cannot be tested that way, because SQLite keeps
+the file open for as long as another connection holds a lock on it.
+
+**The journeys of `e2e`** for these commands need no Caddy and no network, so
+the gate runs all 29 on the Blood flip. The harness writes and reads the same
+files with the reference driver. They would pass on either, so A1's tracer runs
+along, and `checks/a4` requires one connection per operation that was opened the
+right way and compiled its statements in order. An empty trace must fail. The
+other e2e tests, and the packaged layout, stay with P2.
+
+**Signals.** SIGTERM during the copy stops both builds with exit code 1 and
+takes the plaintext along. The Blood runtime does not get in the way of Go's
+handler.
+
+Comparing the results of both builds row by row, and restoring one build's
+backup with the other, is V3.
+
+Run `bash tools/blood-sqlite/checks/A4.sh` with G2's prerequisites, clang and the
+module cache of `e2e`. It needs no idle machine and takes under two minutes.
+Linux amd64 has not been run.
