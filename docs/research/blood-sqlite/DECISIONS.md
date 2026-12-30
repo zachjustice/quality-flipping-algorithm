@@ -693,3 +693,64 @@ driver itself runs one PRAGMA. The reference must leave the trace empty, both mu
 print the same, and each must read the other's files. flip web is not started
 there. Its handlers run in the tagged suite, the packaged server in P2. The Linux
 variant of the tracer, with LD_PRELOAD, has not been run.
+
+## A2 • Transactions and sessions
+
+The journal opens its transactions with `BEGIN IMMEDIATE` on a `sql.Conn`, not
+with `BeginTx`. The runners in `internal/journal/scoped.go`, the migration, the
+session commit and the market roll-up stay as they were, on one pinned
+connection each. A2 closes the gaps in how they end.
+
+**A transaction SQLite ends by itself.** It rolls back everything when it
+interrupts a write, for example. G2 guarded only `sql.Tx`. After a statement had
+opened the transaction, whatever the body did next was committed on its own. The
+Blood driver now refuses every statement with code 516 until the owner sends
+`ROLLBACK`, which then succeeds. `ROLLBACK TO` and `COMMIT` do not count. A
+connection returned without that ROLLBACK is closed.
+
+To know that a transaction was open, the driver reads SQLite's state after each
+script, each failure and each prepared statement that does not start with a
+keyword known to leave transactions alone. A comment in front of BEGIN therefore
+costs a call and hides nothing. Ordinary prepared statements cost nothing more.
+One script that both opens and loses a transaction is reported as failed, but
+what follows it is not refused. One that commits and then fails does stop the
+connection until ROLLBACK, although its commit stands. No caller sends either.
+
+**Faults in the shared code**, which both builds had:
+
+- A failed `ROLLBACK` was ignored. The reference driver then put the connection
+  back into the pool with the write lock held. Now the connection is discarded,
+  and closing it rolls back. The Blood driver already refused such a connection.
+  On the reference a transaction that SQLite had ended also reports an error
+  here, which now costs it a connection.
+- An error from `BEGIN IMMEDIATE` was taken to mean that no transaction was open.
+  The reference driver reports a context that ends during the call even if BEGIN
+  has succeeded. The connection then went back with the write lock held, and
+  stopped every later writer. A browser that disconnects can cause this, most
+  easily in the no-wait runner, whose next PRAGMA clears the interrupt flag that
+  makes the driver drop a connection. Now a failed BEGIN is rolled back too. A
+  BEGIN that never ran makes that ROLLBACK fail, which costs the connection. The
+  journal skips it for SQLite's busy, which comes before a transaction opens and
+  is routine for no-wait writers. The roll-up does not, since busy there means
+  five seconds of waiting. Blood reports a completed BEGIN as a success.
+  `BeginTx` is not affected on either driver.
+- The restore of `busy_timeout` and `foreign_keys` was only set up after the
+  change had reported success. A change that applied and then reported an error
+  left the pool with no timeout, or with foreign keys off. It is set up first now.
+- The migration did not check that foreign keys were off. With them on, a step
+  that rebuilds a parent table deletes its children. It now reads the setting
+  back before BEGIN and stops if it is still on.
+
+These change the production build too, but only after such a failure, except that
+opening a journal reads one more PRAGMA.
+
+**Not changed.** A commit whose answer is lost is reported once as a failure and
+never repeated. The reference driver has no guard for transactions SQLite ended,
+and its writers wait out the busy timeout when another process holds the lock,
+whatever their context says. Blood stops at the deadline. The market's
+snapshot reads needed no change. Their new test commits a collector's writes
+between the reads of one transaction.
+
+Run `bash tools/blood-sqlite/checks/A2.sh` with G2's prerequisites, without the
+idle machine. It runs the same named tests on both drivers, with `-race` on
+Blood, then those of the driver.

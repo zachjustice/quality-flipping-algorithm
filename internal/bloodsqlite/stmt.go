@@ -19,6 +19,7 @@ type stmt struct {
 	parameters int
 	columns    []string
 	recompiled int64 // when columns were read
+	controls   bool  // may open or end a transaction
 	busy       bool  // rows are open
 	closing    bool  // finalize when they close
 }
@@ -59,7 +60,7 @@ func (s *stmt) Query(args []driver.Value) (driver.Rows, error) {
 
 func (s *stmt) ExecContext(ctx context.Context, args []driver.NamedValue) (driver.Result, error) {
 	// SQLite steps open rows from the statement itself, so run a second one.
-	if s.handle == 0 || s.busy {
+	if s.handle == 0 || s.busy || s.c.acknowledges(s.text) {
 		return s.c.ExecContext(ctx, s.text, args)
 	}
 	if err := s.c.ready(); err != nil {

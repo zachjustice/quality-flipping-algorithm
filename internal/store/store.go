@@ -32,6 +32,7 @@ package store
 import (
 	"context"
 	"database/sql"
+	"database/sql/driver"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -545,14 +546,19 @@ func (s *Store) rollUpHour(hour int64, bidQ float64) (err error) {
 		return fmt.Errorf("store: roll up hour %d: %w", hour, err)
 	}
 	defer conn.Close()
+	// Before BEGIN, because one that reports an error may have applied.
+	defer func() {
+		if err != nil {
+			// The roll-up error is the one to report. A connection that may
+			// still hold the write lock must not go back to the pool.
+			if _, rollbackErr := conn.ExecContext(ctx, "ROLLBACK"); rollbackErr != nil {
+				_ = conn.Raw(func(any) error { return driver.ErrBadConn })
+			}
+		}
+	}()
 	if _, err := conn.ExecContext(ctx, "BEGIN IMMEDIATE"); err != nil {
 		return fmt.Errorf("store: roll up hour %d: begin: %w", hour, err)
 	}
-	defer func() {
-		if err != nil {
-			conn.ExecContext(ctx, "ROLLBACK") //nolint:errcheck // the roll-up error is the one to report
-		}
-	}()
 
 	metrics := make(map[int64][]HourlyMetric)
 	if err := appendRawHours(ctx, conn, metrics, hour, hour+3599, nil, bidQ); err != nil {

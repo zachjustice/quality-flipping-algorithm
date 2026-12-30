@@ -183,13 +183,21 @@ func (c *conn) check(ctx context.Context, status C.uint32_t) error {
 		}
 	}
 	// SQLite rolls the whole transaction back after some failures, among them a
-	// cancelled write.
-	if c.tx {
-		if open, _, e := c.state(); e == nil && !open {
-			c.lost = true
-		}
-	}
+	// cancelled write. A failed script may also have opened one.
+	was := c.inTx
+	c.noteTransaction()
+	c.lost = c.lost || was && !c.inTx
 	return err
+}
+
+// noteTransaction asks SQLite whether a transaction is open.
+func (c *conn) noteTransaction() {
+	open, _, err := c.state()
+	if err != nil {
+		c.broken = err
+		return
+	}
+	c.inTx = open
 }
 
 func (c *conn) open(ctx context.Context, o options) error {
@@ -240,6 +248,7 @@ func (c *conn) script(ctx context.Context, text string) (result, error) {
 	if err := c.check(ctx, C.bsqlite_state(c.handle, &v[0], c.text.ptr())); err != nil {
 		return result{}, err
 	}
+	c.inTx = v[0] != 0
 	return result{changes: int64(v[2]), rowID: int64(v[3])}, nil
 }
 
@@ -248,7 +257,7 @@ func (c *conn) prepare(ctx context.Context, text string) (*stmt, error) {
 	if err != nil {
 		return nil, err
 	}
-	s := &stmt{c: c, text: text}
+	s := &stmt{c: c, text: text, controls: controls(text)}
 	p, n := textPointer(text)
 	status := C.bsqlite_prepare(q.id, c.handle, p, n, &s.handle, c.text.ptr())
 	q.end()
@@ -282,7 +291,13 @@ func (s *stmt) execute(ctx context.Context, args []byte) (result, error) {
 	var v [2]C.int64_t
 	status := C.bsqlite_execute(q.id, s.handle, p, n, &v[0], s.c.text.ptr())
 	q.end()
-	return result{changes: int64(v[0]), rowID: int64(v[1])}, s.c.check(ctx, status)
+	if err := s.c.check(ctx, status); err != nil {
+		return result{}, err
+	}
+	if s.controls {
+		s.c.noteTransaction()
+	}
+	return result{changes: int64(v[0]), rowID: int64(v[1])}, nil
 }
 
 // fetch adds up to max rows, or as many as fit if max is 0, to the end of r's
@@ -306,7 +321,13 @@ func (r *rows) fetch(q request, args []byte, max uint32) error {
 		r.end += int(info[1])
 		r.columnCount, r.recompiled, r.writes = int(info[2]), int64(info[3]), info[4] != 0
 		r.ended = status != statusRow
-		return s.c.check(r.ctx, status)
+		if err := s.c.check(r.ctx, status); err != nil {
+			return err
+		}
+		if r.ended && s.controls {
+			s.c.noteTransaction()
+		}
+		return nil
 	}
 }
 

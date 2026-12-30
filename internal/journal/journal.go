@@ -98,7 +98,6 @@ package journal
 import (
 	"context"
 	"database/sql"
-	"database/sql/driver"
 	"errors"
 	"fmt"
 	"io"
@@ -1348,20 +1347,25 @@ func (j *Journal) initialize(spec schemaSpec) (upgradedFrom int, err error) {
 	// rebuild a parent table without ON DELETE CASCADE firing on its DROP (see
 	// upgradeStep). The pragma is a no-op inside a transaction, so it is set
 	// before BEGIN, and restored before this connection goes back to the pool.
+	// Its success proves nothing for the same reason: read it back both times.
+	var on int
+	defer func() {
+		// Never hand a connection with foreign keys off to the pool -- discard
+		// it instead. The initialization's own outcome stands.
+		_, restoreErr := conn.ExecContext(context.Background(), "PRAGMA foreign_keys = ON")
+		if restoreErr != nil || conn.QueryRowContext(context.Background(), "PRAGMA foreign_keys").Scan(&on) != nil || on != 1 {
+			discard(conn)
+		}
+	}()
 	if _, err := conn.ExecContext(ctx, "PRAGMA foreign_keys = OFF"); err != nil {
 		return 0, fmt.Errorf("journal: disable foreign keys for schema initialization: %w", err)
 	}
-	defer func() {
-		// SQLite ignores this pragma while a transaction is open, so a
-		// "successful" restore proves nothing: read it back, and never hand a
-		// connection with foreign keys off to the pool -- discard it instead.
-		// The initialization's own outcome stands.
-		var on int
-		_, restoreErr := conn.ExecContext(context.Background(), "PRAGMA foreign_keys = ON")
-		if restoreErr != nil || conn.QueryRowContext(context.Background(), "PRAGMA foreign_keys").Scan(&on) != nil || on != 1 {
-			_ = conn.Raw(func(any) error { return driver.ErrBadConn })
-		}
-	}()
+	if err := conn.QueryRowContext(ctx, "PRAGMA foreign_keys").Scan(&on); err != nil {
+		return 0, fmt.Errorf("journal: read foreign keys for schema initialization: %w", err)
+	}
+	if on != 0 {
+		return 0, errors.New("journal: foreign keys stayed on for schema initialization")
+	}
 
 	// The version read, fresh-schema creation and every upgrade step share one
 	// immediate transaction. IMMEDIATE serializes concurrent Open calls before
@@ -1373,7 +1377,7 @@ func (j *Journal) initialize(spec schemaSpec) (upgradedFrom int, err error) {
 		return 0, fmt.Errorf("journal: begin schema initialization: %w", err)
 	}
 	defer j.db.writes.leave()
-	if _, err := conn.ExecContext(ctx, "BEGIN IMMEDIATE"); err != nil {
+	if err := beginImmediate(ctx, conn); err != nil {
 		return 0, fmt.Errorf("journal: begin schema initialization: %w", err)
 	}
 	hold := holdWriteLock(requested)
@@ -1381,7 +1385,7 @@ func (j *Journal) initialize(spec schemaSpec) (upgradedFrom int, err error) {
 	defer func() { hold.release(committed) }()
 	defer func() {
 		if !committed {
-			_, _ = conn.ExecContext(context.Background(), "ROLLBACK")
+			rollback(conn)
 		}
 	}()
 

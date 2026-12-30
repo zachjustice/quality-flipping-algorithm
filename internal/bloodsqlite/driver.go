@@ -16,7 +16,8 @@
 //     usable. A call that completed first reports success.
 //   - A connection left inside a transaction does not go back to the pool.
 //   - After SQLite has rolled back a transaction by itself, the sql.Tx refuses
-//     further statements instead of running each on its own.
+//     further statements instead of running each on its own. So does a sql.Conn
+//     whose transaction was opened by a statement, until it sends ROLLBACK.
 package bloodsqlite
 
 import (
@@ -26,6 +27,7 @@ import (
 	"errors"
 	"fmt"
 	"net/url"
+	"regexp"
 	"strconv"
 	"strings"
 )
@@ -178,12 +180,14 @@ func (k connector) Connect(ctx context.Context) (driver.Conn, error) {
 // conn needs no lock. database/sql makes one call at a time on a connection
 // and on its statements and rows.
 type conn struct {
-	handle   handle
-	text     errorText
-	broken   error    // the library may have left the connection in any state
-	tx, lost bool     // inside BeginTx, and SQLite has already rolled it back
-	args     []byte   // reused by pack
-	buffers  [][]byte // for rows
+	handle  handle
+	text    errorText
+	broken  error    // the library may have left the connection in any state
+	tx      bool     // inside BeginTx
+	inTx    bool     // SQLite had a transaction open after the last call that could change that
+	lost    bool     // SQLite has ended the transaction, but its owner has not
+	args    []byte   // reused by pack
+	buffers [][]byte // for rows
 }
 
 // ready refuses statements that would run outside the transaction they were
@@ -193,9 +197,33 @@ func (c *conn) ready() error {
 		return fmt.Errorf("bloodsqlite: connection is unusable since an earlier call: %w", c.broken)
 	}
 	if c.lost {
-		return &Error{code: abortRollback, text: "SQLite has rolled back this transaction"}
+		return &Error{code: abortRollback, text: "the transaction ended when an earlier statement failed"}
 	}
 	return nil
+}
+
+var rollback = regexp.MustCompile(`(?i)^\s*ROLLBACK(\s+TRANSACTION)?\s*;?\s*$`)
+
+// acknowledges reports that query is the ROLLBACK with which the owner of a
+// lost transaction ends it. SQLite has nothing left to roll back. A sql.Tx ends
+// by its own methods only.
+func (c *conn) acknowledges(query string) bool {
+	return c.lost && !c.tx && c.broken == nil && rollback.MatchString(query)
+}
+
+// controls reports whether query could open or end a transaction and still
+// succeed. It may say so of others, which costs them one call.
+func controls(query string) bool {
+	query = strings.TrimLeft(query, " \t\n\f\r")
+	end := strings.IndexFunc(query, func(r rune) bool { return (r|0x20) < 'a' || (r|0x20) > 'z' })
+	if end < 0 {
+		end = len(query)
+	}
+	switch strings.ToUpper(query[:end]) {
+	case "SELECT", "WITH", "VALUES", "INSERT", "REPLACE", "UPDATE", "DELETE", "PRAGMA", "CREATE", "ALTER", "DROP":
+		return false
+	}
+	return true
 }
 
 func (c *conn) Prepare(query string) (driver.Stmt, error) {
@@ -203,7 +231,7 @@ func (c *conn) Prepare(query string) (driver.Stmt, error) {
 }
 
 func (c *conn) PrepareContext(ctx context.Context, query string) (driver.Stmt, error) {
-	if err := c.ready(); err != nil {
+	if err := c.ready(); err != nil && !c.acknowledges(query) {
 		return nil, err
 	}
 	s, err := c.prepare(ctx, query)
@@ -227,6 +255,10 @@ func isScript(err error, query string) bool {
 }
 
 func (c *conn) ExecContext(ctx context.Context, query string, args []driver.NamedValue) (driver.Result, error) {
+	if c.acknowledges(query) {
+		c.lost = false
+		return result{}, nil
+	}
 	if err := c.ready(); err != nil {
 		return nil, err
 	}
@@ -334,10 +366,11 @@ func (c *conn) ResetSession(context.Context) error {
 	return nil
 }
 
-// IsValid runs before a connection goes back to the pool. It asks SQLite, since
-// statements can open and end transactions too.
+// IsValid runs before a connection goes back to the pool. It asks SQLite about
+// transactions and paused statements. An owner that left a lost transaction
+// unacknowledged has not cleaned up.
 func (c *conn) IsValid() bool {
-	if c.broken != nil {
+	if c.broken != nil || c.lost {
 		return false
 	}
 	open, active, err := c.state()

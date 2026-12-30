@@ -902,6 +902,138 @@ func TestStatementsAfterALostTransaction(t *testing.T) {
 	}
 }
 
+// The journal opens its transactions with a statement on a connection, not with
+// BeginTx, and its statement cache prepares that statement.
+func TestStatementsAfterALostStatementTransaction(t *testing.T) {
+	db, _ := newDB(t)
+	db.SetMaxOpenConns(1)
+	exec(t, db, "CREATE TABLE t(n UNIQUE)")
+	// Run query on c in one of the two ways, always prepared again.
+	run := func(c *sql.Conn, prepared bool, query string) error {
+		if !prepared {
+			_, err := c.ExecContext(bg, query)
+			return err
+		}
+		stmt, err := c.PrepareContext(bg, query)
+		if err != nil {
+			return err
+		}
+		defer stmt.Close()
+		_, err = stmt.Exec()
+		return err
+	}
+	for _, begin := range []string{"BEGIN IMMEDIATE", "begin", "SAVEPOINT s", "/* why */ BEGIN", "-- why\n BEGIN"} {
+		for _, prepared := range []bool{false, true} {
+			for _, cancelled := range []bool{false, true} {
+				name := fmt.Sprintf("%q prepared=%v cancelled=%v", begin, prepared, cancelled)
+				c, err := db.Conn(bg)
+				must(t, err)
+				kept, err := c.PrepareContext(bg, "INSERT INTO t VALUES(2)")
+				must(t, err)
+				must(t, run(c, prepared, begin))
+				// Prepared for its argument. After a script or a failure the driver
+				// looks at the transaction anyway, so the case without either
+				// before the failure that counts is the one that shows a missed
+				// begin.
+				exec(t, c, "INSERT INTO t VALUES(?)", 1)
+				if cancelled {
+					_, err = c.ExecContext(bg, "INSERT INTO t VALUES(1)")
+					wantCode(t, name+": duplicate", err, uniqueKey)
+					exec(t, c, "INSERT INTO t VALUES(5)") // the transaction goes on
+					ctx, cancel := after(20 * time.Millisecond)
+					_, err = c.ExecContext(ctx, "INSERT INTO t "+endless+" WHERE i > 5")
+					cancel()
+					wantIs(t, name, err, context.Canceled)
+				} else {
+					_, err = c.ExecContext(bg, "INSERT OR ROLLBACK INTO t VALUES(1)")
+					wantCode(t, name, err, uniqueKey)
+				}
+
+				for _, query := range []string{"INSERT INTO t VALUES(3)", "ROLLBACK TO s", "SAVEPOINT s", "COMMIT", "END", "ROLLBACK; INSERT INTO t VALUES(3)"} {
+					wantCode(t, name+": "+query, run(c, prepared, query), abortRollback)
+				}
+				_, err = kept.Exec()
+				wantCode(t, name+": kept statement", err, abortRollback)
+				wantCode(t, name+": query", c.QueryRowContext(bg, "INSERT INTO t VALUES(4) RETURNING n").Scan(new(int)), abortRollback)
+				_, err = c.BeginTx(bg, nil)
+				wantCode(t, name+": begin", err, abortRollback)
+
+				// The caller's ROLLBACK acknowledges it, once.
+				must(t, run(c, prepared, "ROLLBACK"))
+				wantCode(t, name+": second rollback", run(c, prepared, " rollback transaction ; "), 1)
+				if n := value[int](t, c, "SELECT count(*) FROM t"); n != 0 {
+					t.Fatalf("%s: stored %d rows", name, n)
+				}
+				_, err = kept.Exec()
+				must(t, err)
+				exec(t, c, "DELETE FROM t")
+				must(t, kept.Close())
+				must(t, c.Close())
+			}
+		}
+	}
+}
+
+// The driver's idea of an open transaction must also end with it, or a failure
+// outside any would stop the connection.
+func TestFailuresOutsideATransaction(t *testing.T) {
+	db, _ := newDB(t)
+	exec(t, db, "CREATE TABLE t(n UNIQUE); INSERT INTO t VALUES(0)")
+	c, err := db.Conn(bg)
+	must(t, err)
+	defer c.Close()
+	n := 0
+	for _, script := range []string{"BEGIN; COMMIT", "SAVEPOINT s; RELEASE s", "BEGIN; ROLLBACK", "BEGIN; END TRANSACTION"} {
+		first, last, _ := strings.Cut(script, "; ")
+		for _, prepared := range []bool{false, true} {
+			for _, query := range []string{first, last} {
+				if prepared {
+					stmt, err := c.PrepareContext(bg, query)
+					must(t, err)
+					_, err = stmt.Exec()
+					must(t, errors.Join(err, stmt.Close()))
+				} else {
+					exec(t, c, query)
+				}
+			}
+			_, err := c.ExecContext(bg, "INSERT INTO t VALUES(0)")
+			wantCode(t, "after "+script, err, uniqueKey)
+			n++
+			exec(t, c, "INSERT INTO t VALUES(?)", n)
+		}
+	}
+	// A script can fail after it has opened one.
+	_, err = c.ExecContext(bg, "BEGIN; INSERT INTO t VALUES(100); INSERT INTO t VALUES(0)")
+	wantCode(t, "script", err, uniqueKey)
+	_, err = c.ExecContext(bg, "INSERT OR ROLLBACK INTO t VALUES(0)")
+	wantCode(t, "conflict", err, uniqueKey)
+	_, err = c.ExecContext(bg, "INSERT INTO t VALUES(101)")
+	wantCode(t, "after the conflict", err, abortRollback)
+	exec(t, c, "ROLLBACK")
+	if got := value[int](t, c, "SELECT count(*) FROM t"); got != n+1 {
+		t.Fatalf("%d rows, want %d", got, n+1)
+	}
+}
+
+// Who returns a connection without acknowledging the lost transaction may not
+// have restored its settings either.
+func TestPoolRefusesUnacknowledgedLostTransactions(t *testing.T) {
+	db, _ := newDB(t)
+	db.SetMaxOpenConns(1)
+	exec(t, db, "CREATE TABLE t(n UNIQUE); INSERT INTO t VALUES(1)")
+	c, err := db.Conn(bg)
+	must(t, err)
+	exec(t, c, "CREATE TEMP TABLE mark(n)")
+	exec(t, c, "BEGIN IMMEDIATE")
+	_, err = c.ExecContext(bg, "INSERT OR ROLLBACK INTO t VALUES(1)")
+	wantCode(t, "conflict", err, uniqueKey)
+	must(t, c.Close())
+	if n := value[int](t, db, "SELECT count(*) FROM sqlite_temp_master"); n != 0 {
+		t.Fatal("the connection was used again")
+	}
+	exec(t, db, "INSERT INTO t VALUES(2)")
+}
+
 func TestPoolRefusesOpenTransactions(t *testing.T) {
 	db, path := newDB(t)
 	exec(t, db, "CREATE TABLE t(n)")
