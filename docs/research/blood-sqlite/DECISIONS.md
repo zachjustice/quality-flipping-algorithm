@@ -1096,3 +1096,57 @@ of them on macOS too, and no benchmark.
 Run `bash tools/blood-sqlite/checks/P1.sh` with Docker on macOS, or natively on
 Linux amd64 with `qemu-user-static`. `--host` on macOS needs no Docker, packs macOS
 bundles and says nothing about Linux.
+
+## V4 • Speed and memory of the releases
+
+`tools/blood-sqlite/checks/V4.sh` builds both releases with `bundle.sh` and
+compares them natively. Method, results and every complete run are in
+`tools/blood-sqlite/perf/README.md`, the figures of each timed process in
+`tools/blood-sqlite/perf/release/`. The limits are those of SPEC.md, and the rules for
+noise and idleness those of G2. Neither was changed.
+
+**Native Linux amd64 speed is unmeasured.** V4 has run on macOS arm64 only, which
+SPEC.md allows. It must also pass on an idle native Linux amd64 host before the
+candidate is used in production. The release runbook lists that as a prerequisite.
+
+**What is timed.** flip has no command that repeats one query, so `cli` and `web`
+time the flips of the releases from outside, and the other workloads call
+`internal/store` and `internal/journal` in a client built from the same source
+with the same flags and library. Quote, Prefilter and the scheduler's roll-up all read
+through `Store.HourlyMetrics`, which is what `rollup` and `quote` time.
+
+**Equal durability** is observed, not assumed. The traced clients read the pragmas
+of each connection when it closes, and the gate fails unless both engines
+had the same and every one had WAL and synchronous=FULL. `fullfsync` is off for
+both, as in every flip on macOS, so neither waits for the drive's own cache there.
+
+**Traces are separate runs.** Timing each driver call slows the fast workloads, so a
+second client is built with an overlay in place of `internal/sqlitedriver`. The
+production package has no hook. Rows visited come from SQLite's scan status, which
+is a compile-time option that neither driver has. `V4-visits.c` runs the traced
+queries in the same SQLite source with that option. The gate requires the same
+query plans from both timed drivers, so its counts hold for both.
+
+**Item reads** are compared by visits and not by time: a Quote must visit the same
+rows among 1,786 and 17,860 items. A larger file has a colder cache, so a time
+limit would say nothing about seeking.
+
+**Growth of the WAL** is limited to 1.10 times the reference's. A fixed bound would be
+wrong: while readers overlap, no checkpoint can restart the file, and it grows
+with either driver.
+
+**A build tag** keeps V4's part of the shared client out of the benchmarks of G2 and
+A3. Its packages added about 6 MB to the reference's peak memory and 2 MB to
+Blood's, which made those gates easier to pass.
+
+**Sessions are in the fixture.** Checking a password takes 64 MiB, which would set the
+peak memory of the web server and hide what SQLite needs.
+
+**One failure ends a run.** The readers and the writer of `mixed` wait for each
+other, so the first wrong or failed request cancels them all and is the error that
+the client reports. The gate injects such requests. They need no database: damage
+in a file fails every reader, and it is the single fault that once left the others
+waiting for good.
+
+**Kept results.** The gate evaluates them again and fails if they miss a limit or
+do not give the kept table. Timings are not repeated by CI, which has no idle host.

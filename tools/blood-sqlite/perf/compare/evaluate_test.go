@@ -1,6 +1,7 @@
 package main
 
 import (
+	"fmt"
 	"math"
 	"slices"
 	"strings"
@@ -12,13 +13,20 @@ import (
 // synthetic returns complete pairs in which Blood is a little faster. Each
 // process has 900 requests of 100 µs, 60 of 200 µs and 40 of 300 µs, so p95 and
 // p99 fall into different groups.
-func synthetic(pairs int) []Run {
+func synthetic(pairs int) []Run { return syntheticOf("driver", pairs) }
+
+func syntheticOf(suite string, pairs int) []Run {
 	var runs []Run
+	processes := map[string]int{}
 	for round := range pairs {
-		for _, w := range perf.Suites["driver"] {
+		for _, w := range perf.Suites[suite] {
 			for _, e := range []string{perf.Reference, perf.Blood} {
+				process := fmt.Sprint(perf.Process(w), round, e)
+				if processes[process] == 0 {
+					processes[process] = len(processes) + 1
+				}
 				r := Run{Round: round, Engine: e, Peak: 20e6, Sample: perf.Sample{
-					Engine: e, Workload: w, PID: len(runs) + 1, Rows: 1000, SQLite: "3.53.3",
+					Engine: e, Workload: w, PID: processes[process], Rows: 1000, SQLite: "3.53.3",
 					Settings:  map[string]string{"journal_mode": "wal", "synchronous": "2"},
 					ElapsedNS: 120e6, PeakHalf: 19e6, PeakEnd: 20e6,
 				}}

@@ -12,17 +12,8 @@ case "${1-driver}" in
 esac
 cd "$(dirname "$0")/../../.."
 root=$(pwd -P)
-# Timing under emulation proves nothing.
-case "$(uname -sm)" in
-    'Darwin arm64') ext=dylib; cpu=$(sysctl -n machdep.cpu.brand_string) ;;
-    'Linux x86_64')
-        ext=so
-        cpu=$(sed -n 's/^model name[^:]*: //p' /proc/cpuinfo | head -1)
-        if grep -Eqi 'qemu|virtualapple' /proc/cpuinfo; then echo 'Refusing an emulated CPU' >&2; exit 1; fi
-        ;;
-    *) echo 'Need native macOS arm64 or Linux amd64' >&2; exit 1 ;;
-esac
-[[ -n "$cpu" ]] || { echo 'Unknown CPU' >&2; exit 1; }
+# shellcheck source=tools/blood-sqlite/perf/host.sh
+source tools/blood-sqlite/perf/host.sh
 work=$(mktemp -d)
 work=$(cd "$work" && pwd -P)
 trap 'rm -rf "$work"' EXIT
@@ -45,48 +36,13 @@ bash tools/blood-sqlite/build.sh "$work/blood"
 )
 grep -qx github.com/zachjustice/quality-flipping-algorithm/internal/bloodsqlite "$work/deps"
 if grep -E '^modernc\.org/' "$work/deps"; then echo 'The candidate links the reference driver' >&2; exit 1; fi
+# V4's part of the client. Its pages would count as memory, more so for the reference.
+if grep -E '^net/http$|/internal/journal$' "$work/deps"; then echo 'The client links more than these suites use' >&2; exit 1; fi
 
-{
-    date -u +%Y-%m-%dT%H:%M:%SZ
-    echo "host: $(uname -srm), $cpu"
-    # A Mac on a nearly empty battery took twice as long, for either engine.
-    if [[ $ext == dylib ]]; then echo "power: $(pmset -g batt | tr -s '\n\t' '  ')"; fi
-    go version
-    clang --version | head -1
-    echo "reference: $(go list -m modernc.org/sqlite)"
-    echo "library: $(shasum -a 256 < "$work/blood/lib/libbsqlite_v1.$ext" | cut -d' ' -f1)"
-    echo "source: $(git rev-parse HEAD) and $(git --no-optional-locks status --porcelain | wc -l | tr -d ' ') uncommitted paths"
-    echo "command: bash tools/blood-sqlite/checks/G2-perf.sh $suite"
-} | tee "$out/host.txt"
-
-# SPEC.md asks for an idle machine. The builds and tests before this load it, so
-# wait for them to settle. If other work keeps it busy, nothing measured here
-# would count.
-cores=$(getconf _NPROCESSORS_ONLN)
-load() { LC_ALL=C uptime | sed 's/.*averages*: *//; s/[, ].*//'; }
-# Whether the load is below a third of the cores plus $1.
-idle() { awk -v l="$(load)" -v c="$cores" -v own="$1" 'BEGIN {exit !(l != "" && l < c / 3 + own)}'; }
-settled=
-for _ in $(seq 60); do
-    if idle 0; then settled=1; break; fi
-    sleep 5
-done
-echo "load at the start: $(load) on $cores cores" | tee -a "$out/host.txt"
-if [[ -z "$settled" ]]; then
-    echo 'verdict: inconclusive, the machine is not idle. Nothing was measured.' | tee "$out/verdict.txt"
-    echo "results: $out"
-    exit 1
-fi
-
+describe_host "$work/blood/lib/libbsqlite_v1.$ext" "bash tools/blood-sqlite/checks/G2-perf.sh $suite" | tee "$out/host.txt"
 status=0
-"$work/compare" -reference "$work/reference" -candidate "$work/candidate" \
-    -suite "$suite" -rounds "$rounds" -out "$out" -scratch "$work/databases" | tee "$out/verdict.txt" || status=$?
-echo "load at the end: $(load)" | tee -a "$out/host.txt"
-# The benchmark itself keeps one core busy.
-if ! idle 1; then
-    echo 'verdict: inconclusive, the machine did not stay idle' | tee -a "$out/verdict.txt"
-    status=1
-fi
+timed "$out" "$work/compare" -reference "$work/reference" -candidate "$work/candidate" \
+    -suite "$suite" -rounds "$rounds" -out "$out" -scratch "$work/databases" || status=$?
 echo "results: $out"
 
 # Without the library the candidate must not work. This also shows that the

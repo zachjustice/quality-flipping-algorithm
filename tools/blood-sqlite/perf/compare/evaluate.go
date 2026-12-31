@@ -26,14 +26,39 @@ const (
 	// The reference is noisy if the middle half of its own rounds differs by
 	// more than this. The comparison is then unresolved, whatever its ratio.
 	maxSpread = 1.5
+	// Largest WAL over that of the reference, which writes the same pages.
+	maxWAL = 1.10
 )
 
 // Run is one client process.
 type Run struct {
 	Round  int    `json:"round"`
-	Engine string `json:"engine"` // which binary was started
+	Engine string `json:"binary"` // which one was started, apart from what it says it is
 	perf.Sample
 	Peak int64 `json:"peak"` // of the whole process, from its parent
+	// What evaluate needs of the latencies, so that a run can be kept without them.
+	Latency *latency `json:"latency,omitempty"`
+}
+
+type latency struct {
+	Requests int     `json:"requests"`
+	LeastNS  int64   `json:"least_ns"`
+	P50      float64 `json:"p50_ns"`
+	P95      float64 `json:"p95_ns"`
+	P99      float64 `json:"p99_ns"`
+}
+
+// brief replaces the latencies of a run by their summary.
+func (r Run) brief() Run {
+	if len(r.LatencyNS) > 0 {
+		r.Latency = &latency{len(r.LatencyNS), slices.Min(r.LatencyNS), percentile(r.LatencyNS, 50), percentile(r.LatencyNS, 95),
+			percentile(r.LatencyNS, 99)}
+		r.LatencyNS = nil
+	}
+	if r.Latency == nil {
+		r.Latency = &latency{}
+	}
+	return r
 }
 
 type verdict string
@@ -53,11 +78,11 @@ type metric struct {
 }
 
 var metrics = []metric{
-	{name: "p50 µs", value: func(r Run) float64 { return percentile(r.LatencyNS, 50) / 1e3 }},
-	{name: "p95 µs", limited: true, limit: maxLatency, value: func(r Run) float64 { return percentile(r.LatencyNS, 95) / 1e3 }},
-	{name: "p99 µs", limited: true, limit: maxLatency, value: func(r Run) float64 { return percentile(r.LatencyNS, 99) / 1e3 }},
+	{name: "p50 µs", value: func(r Run) float64 { return r.Latency.P50 / 1e3 }},
+	{name: "p95 µs", limited: true, limit: maxLatency, value: func(r Run) float64 { return r.Latency.P95 / 1e3 }},
+	{name: "p99 µs", limited: true, limit: maxLatency, value: func(r Run) float64 { return r.Latency.P99 / 1e3 }},
 	{name: "requests/s", limited: true, higher: true, limit: minRate, value: func(r Run) float64 {
-		return float64(len(r.LatencyNS)) / float64(r.ElapsedNS) * 1e9
+		return float64(r.Latency.Requests) / float64(r.ElapsedNS) * 1e9
 	}},
 	{name: "peak RSS", limited: true, limit: maxPeak, value: func(r Run) float64 { return float64(r.Peak) }},
 }
@@ -106,18 +131,20 @@ func spread(values []float64) float64 {
 func evaluate(runs []Run, workloads []string) report {
 	var failed, unresolved []string
 	var out report
-	pids := map[int]bool{}
+	pids := map[int]string{}
 	pairs := map[string]map[int]map[string]Run{}
 	for _, r := range runs {
+		r = r.brief()
 		at := fmt.Sprintf("%s round %d %s", r.Workload, r.Round, r.Engine)
 		if problem := invalid(r, workloads); problem != "" {
 			unresolved = append(unresolved, at+": "+problem)
 			continue
 		}
-		if pids[r.PID] {
+		process := fmt.Sprintf("%s %d %s", perf.Process(r.Workload), r.Round, r.Engine)
+		if other, used := pids[r.PID]; used && other != process {
 			unresolved = append(unresolved, at+": not a separate process")
 		}
-		pids[r.PID] = true
+		pids[r.PID] = process
 		if pairs[r.Workload] == nil {
 			pairs[r.Workload] = map[int]map[string]Run{}
 		}
@@ -139,8 +166,11 @@ func evaluate(runs []Run, workloads []string) report {
 				unresolved = append(unresolved, fmt.Sprintf("%s round %d: half of the pair is missing", w, round))
 				continue
 			}
-			if len(r.LatencyNS) != len(c.LatencyNS) || r.Rows != c.Rows || r.SQLite != c.SQLite || !maps.Equal(r.Settings, c.Settings) {
+			if r.Latency.Requests != c.Latency.Requests || r.Rows != c.Rows || r.SQLite != c.SQLite || !maps.Equal(r.Settings, c.Settings) {
 				unresolved = append(unresolved, fmt.Sprintf("%s round %d: the engines did not run the same work with the same settings", w, round))
+			}
+			if r.Digest != c.Digest {
+				failed = append(failed, fmt.Sprintf("%s round %d: the engines returned different results", w, round))
 			}
 			reference, candidate = append(reference, r), append(candidate, c)
 		}
@@ -168,9 +198,14 @@ func evaluate(runs []Run, workloads []string) report {
 					w, m.name, c.Spread, maxSpread))
 			}
 		}
-		var growth []float64
-		for _, c := range candidate {
+		var growth, wal []float64
+		for i, c := range candidate {
 			growth = append(growth, float64(c.PeakEnd)/float64(c.PeakHalf))
+			// A database that is only read has no WAL to speak of.
+			wal = append(wal, float64(c.WALEnd)/float64(max(reference[i].WALEnd, 1<<20)))
+		}
+		if g := median(wal); g > maxWAL {
+			failed = append(failed, fmt.Sprintf("%s: the WAL grew to %.2f times that of the reference", w, g))
 		}
 		if g := median(growth); g > maxGrowth {
 			failed = append(failed, fmt.Sprintf("%s: memory grew by a factor of %.2f in the second half", w, g))
@@ -199,9 +234,9 @@ func invalid(r Run, workloads []string) string {
 		return fmt.Sprintf("the process ran the %s driver", r.Sample.Engine)
 	case (r.Revision != 0) != (r.Engine == perf.Blood):
 		return fmt.Sprintf("Blood library revision %d", r.Revision)
-	case len(r.LatencyNS) < minRequests:
-		return fmt.Sprintf("%d requests, need %d", len(r.LatencyNS), minRequests)
-	case slices.Min(r.LatencyNS) <= 0 || r.ElapsedNS <= 0 || r.PID <= 0 || r.Peak <= 0 || r.PeakHalf <= 0 || r.PeakEnd <= 0:
+	case r.Latency.Requests < minRequests:
+		return fmt.Sprintf("%d requests, need %d", r.Latency.Requests, minRequests)
+	case r.Latency.LeastNS <= 0 || r.ElapsedNS <= 0 || r.PID <= 0 || r.Peak <= 0 || r.PeakHalf <= 0 || r.PeakEnd <= 0:
 		return "a measurement is missing"
 	case r.Settings["journal_mode"] != "wal" || r.Settings["synchronous"] != "2":
 		return "not WAL with synchronous=FULL"

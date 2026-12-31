@@ -1,0 +1,13 @@
+2026-12-31T08:44:27Z
+host: Darwin 25.6.0 arm64, Apple M4
+power: Now drawing from 'AC Power' -InternalBattery-0 (id=34603107) 100%; charged; 0:00 remaining present: true 
+go version go1.26.12 darwin/arm64
+Apple clang version 21.0.0 (clang-2100.1.1.101)
+reference: modernc.org/sqlite v1.57.0
+library: dedbf75d1282f6be927481ef53463536853240ce05acb5e1dbadd5cd7b99fc8b
+source: 4fd7bc9632ec970186cad94a2b6abaf433ddfe80 and 22 uncommitted paths
+command: bash tools/blood-sqlite/checks/V4.sh
+candidate: release 307032424b222d23fbf321bed226b2c34f6d5857
+fallback: release b17a754293deefda7f94753a2703714b3c73ff3c
+load at the start: 2.43 on 10 cores
+load at the end: 2.25

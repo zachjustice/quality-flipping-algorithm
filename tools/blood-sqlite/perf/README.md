@@ -24,6 +24,7 @@ every process, the host and the versions stay in
 
 `G2-perf.sh loops` times the loops of `internal/store` instead, see
 [below](#loops-of-internalstore). It is the last step of `checks/A3.sh`.
+`checks/V4.sh` compares the [releases](#releases).
 
 - `client` runs one workload in a fresh process. `compare` runs the pairs, the
   engine that goes first alternates, and decides.
@@ -219,3 +220,142 @@ In runs 1, 3 and 4 no single pair was outside a limit. On the battery both
 engines took about twice as long. The driver benchmark ran once in that state
 with the shared harness and passed, with 0 of 16 metrics noisy and lookup peak
 RSS closest at 0.947.
+
+## Releases
+
+`checks/V4.sh`, for V4. It builds the candidate and the Go fallback with
+`bundle.sh`, runs nine pairs and takes about 40 minutes. The limits and the rules
+for noise and idleness are those above. `V4.sh --kept` only evaluates the results
+in `release/` again, after the tests of the evaluator and the client.
+
+**The candidate passes on macOS arm64. Native Linux amd64 speed is unmeasured until
+V4 also passes on an idle native Linux amd64 host. That is required before
+production use.**
+
+| Workload | A request | Warmup | Timed |
+| --- | --- | ---: | ---: |
+| open | open a journal and a market of 21,432 rows, read an item from each, close both | 50 | 1,000 |
+| lookup | the last buy price of an item, prepared | 2,000 | 60,000 |
+| decision | record a Decision in one journal transaction | 1,000 | 30,000 |
+| mixed reads | a whole History of 1,500 offers, by four readers | 400 | 6,000 |
+| mixed writes | a Decision, by one writer during those reads | 400 | 10,000 |
+| window | one five-minute window, 4,500 prepared inserts in one transaction | 96 | 1,000 |
+| rollup | change one row, aggregate its hour, store it and read it back | 168 | 1,000 |
+| quote | the week of one item, 2,016 rows, from 3.6 million | 100 | 2,000 |
+| quote-grown | the same from 36 million rows of ten times the items | 100 | 2,000 |
+| scan | 17,860 rows in key order | 100 | 1,000 |
+| cli | one `flip data-summary` of the release, a process of its own | 20 | 1,000 |
+| web | an HTTPS request to `flip web` of the release, by four clients | 1,200 | 12,000 |
+
+The first ten call `internal/store` and `internal/journal`. The clients of `web`
+ask for their Characters, a last buy price and the History in turn, and record 120
+Decisions meanwhile. "open" means new connections with empty SQLite caches, not a
+cold disk: the system still has the files in memory.
+
+`client -mode fixture` generates the databases, always with the same rows: markets
+of 0.6 MB, 100 MB and 1.0 GB, and a journal of four Accounts. Each run gets fresh copies of those it writes. Every result is compared with its
+expected value, both engines must return the same, and both read back what each
+run stored.
+
+### Results
+
+2026-12-31, Apple M4 with 10 cores, macOS (Darwin 25.6.0), Go 1.26.12,
+modernc.org/sqlite v1.57.0, SQLite 3.53.3 in both, on mains power. The load was 2.4
+at the start and 2.3 at the end. The ratios are medians of the nine paired ratios:
+
+| Workload | p95 µs, reference → Blood | p95 | p99 | Requests/s | Peak RSS, reference → Blood | Peak RSS |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| open | 2016 → 1907 | 0.935 | 0.938 | 1.093 | 26.2 MB → 23.8 MB | 0.908 |
+| lookup | 4.7 → 2.6 | 0.549 | 0.541 | 1.818 | 28.1 MB → 22.1 MB | 0.792 |
+| decision | 76.5 → 60.1 | 0.790 | 0.786 | 1.280 | 30.1 MB → 24.5 MB | 0.816 |
+| mixed reads | 6590 → 3613 | 0.568 | 0.573 | 1.719 | 48.1 MB → 39.0 MB | 0.809 |
+| mixed writes | 256.6 → 193.2 | 0.734 | 0.909 | 1.141 | 48.1 MB → 39.0 MB | 0.809 |
+| window | 21796 → 5328 | 0.245 | 0.319 | 4.051 | 34.4 MB → 26.7 MB | 0.773 |
+| rollup | 15705 → 10902 | 0.693 | 0.715 | 1.448 | 34.2 MB → 25.4 MB | 0.743 |
+| quote | 7548 → 4352 | 0.577 | 0.583 | 1.755 | 29.7 MB → 24.6 MB | 0.837 |
+| quote-grown | 9543 → 5935 | 0.622 | 0.626 | 1.630 | 29.9 MB → 24.8 MB | 0.828 |
+| scan | 4991 → 3031 | 0.607 | 0.611 | 1.663 | 28.7 MB → 24.0 MB | 0.839 |
+| cli | 38014 → 24011 | 0.631 | 0.634 | 1.587 | 61.2 MB → 51.8 MB | 0.847 |
+| web | 6402 → 4777 | 0.754 | 0.748 | 1.312 | 95.7 MB → 82.9 MB | 0.871 |
+
+No metric of 48 was noisy. All medians,
+ranges and p50 are in [table.md](release/macos-arm64/table.md). `runs.jsonl` there has
+the percentiles, throughput, peak memory, WAL size and result checksum of each of
+the 198 processes, `facts.json` the traces. The single latencies stay in
+`.scratch/blood-sqlite/V4/perf-*`.
+
+V4 ran three times in full. The rule from run 2 on was that the last one is kept,
+whatever its verdict:
+
+| Run | Load at start and end | Noisy metrics of 48 | Single pairs outside a limit | Closest to its limit | Verdict |
+| --- | --- | --- | --- | --- | --- |
+| 1 | 2.6, 1.9 | 0 | 0 | open requests/s 1.097 | pass |
+| 2 | 2.5, 2.6 | 0 | 0 | open requests/s 1.100 | pass |
+| 3, kept | 2.4, 2.3 | 0 | 3, all in `mixed` | open requests/s 1.093 | pass |
+
+After run 1 the part of `client` for V4 got a build tag. After run 2 it began to
+read Account data only through `internal/journal`. After run 3 it
+learned to stop at the first failure in `mixed`, where it could hang, and to take its
+`flip web` down with it when `web` fails. What is timed did not change. Nine more
+pairs of `mixed` with that client, which do not count for the verdict, had median
+ratios of 0.752 (writes p95), 0.828 (writes p99) and 1.236 (writes/s), and for reads
+0.558, 0.673 and 1.693.
+
+**Writes during reads have slow phases, with either engine.** In run 3 Blood's
+`mixed writes` p99 was 9.6 times the reference's in one pair, with 148 of 10,000
+writes above 2 ms. 40 more pairs of that workload alone, which do not count for
+the verdict, had a p99 above 2 ms in 18 runs of the reference and 17 of Blood, with
+3,658 and 3,665 writes above 2 ms. The ratio of single pairs went from 0.04 to
+18.7, and the median was 0.833. So one pair says little about this p99, and a
+gate run in such a phase can be unresolved or fail with unchanged code.
+
+**Peak memory includes the program.** Linking `internal/journal` and the HTTP
+packages adds about 6 MB to the reference's client and 2 MB to Blood's. Both flips
+link them too, so they belong to this comparison. They do not belong to the two
+above, which therefore build without the tag `release`, and `G2-perf.sh` checks
+that. Without those pages the ratio of `lookup` would be about 0.93 instead of 0.79.
+
+### Where the time goes
+
+A second client, whose driver is wrapped by `traced/`, ran each workload once per
+engine. µs a request, not limited:
+
+| Workload | Engine | Prepares | Rows | Visited | Connect | SQL | Per row | Rest |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| open | reference | 17 | 19 | - | 956.3 | 820.2 | 3.9 | 724.7 |
+| open | blood | 17 | 19 | - | 1130.3 | 427.3 | 3.0 | 65.7 |
+| lookup | reference | 0 | 1 | 1 | 0.0 | 4.0 | 0.0 | 0.7 |
+| lookup | blood | 0 | 1 | 1 | 0.0 | 2.1 | 0.0 | 0.7 |
+| decision | reference | 0 | 1 | 2 | 0.0 | 56.7 | 0.0 | 3.1 |
+| decision | blood | 0 | 1 | 2 | 0.0 | 43.2 | 0.0 | 3.0 |
+| window | reference | 1 | 0 | - | 0.0 | 20071.7 | 0.0 | 1421.2 |
+| window | blood | 1 | 0 | - | 0.0 | 4564.5 | 0.0 | 1123.5 |
+| rollup | reference | 10 | 23221 | 23222 | 0.0 | 10340.2 | 5284.1 | 2506.8 |
+| rollup | blood | 10 | 23221 | 23222 | 0.0 | 5586.2 | 5023.6 | 2408.4 |
+| quote | reference | 1 | 2016 | 8066 | 0.0 | 6884.3 | 414.9 | 106.3 |
+| quote | blood | 1 | 2016 | 8066 | 0.0 | 3785.4 | 398.4 | 98.8 |
+| quote-grown | reference | 1 | 2016 | 8066 | 0.0 | 8835.7 | 412.0 | 107.4 |
+| quote-grown | blood | 1 | 2016 | 8066 | 0.0 | 5341.0 | 399.3 | 100.6 |
+| scan | reference | 1 | 17860 | 17860 | 0.0 | 3897.8 | 1726.0 | 746.4 |
+| scan | blood | 1 | 17860 | 17860 | 0.0 | 1886.4 | 1628.0 | 833.7 |
+
+- "Rest" is `database/sql`'s checkout and the application. "Per row" is Scan
+  and the work on a row, "SQL" the time inside the driver. The wrapper itself adds to all.
+- Opening a connection takes Blood longer, 1.13 ms against 0.96 ms for both
+  databases. The whole of `open` is still faster.
+- Both engines ran the same statements with the same query plans, and prepared as
+  many. No query spilled to disk or built an automatic index.
+- A Quote visits 8,066 rows for its 2,016, among 1,786 items and among 17,860. So
+  it seeks by timestamp and item. It takes 35% longer in the larger file with
+  Blood and 26% with the reference, with the same visits.
+- `scan` visits only the rows it returns and does not sort. A pass over 36 million
+  rows peaked at 24.2 MB with Blood, one over 3.6 million at 22.9 MB.
+- Hourly metrics of 100 single items equal those of a read of the whole market, in
+  every field and with both engines.
+- The WAL reached about the same size with both: 4.2 MB in `decision`, `window` and
+  `rollup`. In `web` its median was 5.0 MB with the reference and 4.2 MB with Blood. In `mixed writes` it grew to 232 MB with
+  either, because four readers always overlapped and no checkpoint could start the
+  file again. That is SQLite's behaviour and not the driver's.
+- On all traced connections WAL and synchronous=FULL were on, with 2,000 KiB of
+  page cache. `fullfsync` was off, so on macOS neither engine waited for the drive's own cache. `cli` and
+  `web` cannot be traced. They open their databases with the same code.

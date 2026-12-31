@@ -9,17 +9,21 @@ import (
 	"github.com/zachjustice/quality-flipping-algorithm/internal/store"
 )
 
-// The suite "loops" times internal/store itself, on a market.db it created.
-const (
-	marketHours   = 12
-	marketItems   = 1000
-	marketBuckets = marketHours * 12
-	marketStart   = int64(3600)
+// market is the size of a generated market.db. Every item has a row in every
+// bucket. The suites "loops" and "release" time internal/store itself on one.
+type market struct{ hours, items int }
 
-	windowItems = 4500 // about what a five-minute window holds
-	windowSlots = 48   // windows written in turn, so the file stops growing
-	windowStart = marketStart + 100*3600
-	versions    = 4 // of each window, so a rewrite always changes its rows
+func (m market) buckets() int { return m.hours * 12 }
+
+var loops = market{hours: 12, items: 1000}
+
+const (
+	marketStart = int64(3600)
+
+	windowItems = 4500                   // about what a five-minute window holds
+	windowSlots = 48                     // windows written in turn, so the file stops growing
+	windowStart = marketStart + 200*3600 // after either market
+	versions    = 4                      // of each window, so a rewrite always changes its rows
 
 	streamBuckets = 10
 	quantile      = 0.3
@@ -58,14 +62,14 @@ func windowOf(bucket, items, version int) map[int64]store.Row {
 	return w
 }
 
-func generateMarket(path string) error {
+func (m market) generate(path string) error {
 	s, err := store.Open(path)
 	if err != nil {
 		return err
 	}
 	defer s.Close()
-	for b := range marketBuckets {
-		if _, err := s.InsertWindow(marketStart+int64(b)*300, windowOf(b, marketItems, 0)); err != nil {
+	for b := range m.buckets() {
+		if _, err := s.InsertWindow(marketStart+int64(b)*300, windowOf(b, m.items, 0)); err != nil {
 			return err
 		}
 	}
@@ -122,10 +126,10 @@ func probe(i int) tick { return tick{high: 1000, low: 900, highVolume: int64(i +
 
 // rollup changes one row of an hour, which makes the next market-wide read
 // aggregate the hour again, replace its rows in hourly and read them back.
-func rollup(s *store.Store) func(int) (float64, error) {
+func (m market) rollup(s *store.Store) func(int) (float64, error) {
 	return func(i int) (float64, error) {
-		hour := marketStart + int64(i%marketHours)*3600
-		if _, err := s.InsertWindow(hour, map[int64]store.Row{marketItems + 1: probe(i).row()}); err != nil {
+		hour := marketStart + int64(i%m.hours)*3600
+		if _, err := s.InsertWindow(hour, map[int64]store.Row{int64(m.items) + 1: probe(i).row()}); err != nil {
 			return 0, err
 		}
 		metrics, err := s.HourlyMetrics(hour, hour+3599, nil, quantile)
@@ -137,8 +141,8 @@ func rollup(s *store.Store) func(int) (float64, error) {
 			if len(hours) != 1 || hours[0].TS != hour {
 				return 0, fmt.Errorf("item %d has %d hours", item, len(hours))
 			}
-			m := hours[0]
-			sum += summary(item, m.AskVolume, m.BidVolume, m.AskVWAP, m.BidVWAP)
+			h := hours[0]
+			sum += summary(item, h.AskVolume, h.BidVolume, h.AskVWAP, h.BidVWAP)
 		}
 		return sum, nil
 	}
@@ -174,42 +178,48 @@ func summaryOf(item int, ticks ...tick) float64 {
 	return summary(int64(item), asks, bids, mean(anyAsk, askValue, asks), mean(anyBid, bidValue, bids))
 }
 
-var hourSums [marketHours]float64 // of the fixture, filled on first use
-
-func rollupWant(i int) float64 {
-	h := i % marketHours
-	if hourSums[h] == 0 {
-		for item := 1; item <= marketItems; item++ {
-			var ticks [12]tick
-			for b := range ticks {
-				ticks[b] = tickAt(h*12+b, item, 0)
-			}
-			hourSums[h] += summaryOf(item, ticks[:]...)
-		}
+// hourOf is what one hour of one item adds up to.
+func hourOf(hour, item int) float64 {
+	var ticks [12]tick
+	for b := range ticks {
+		ticks[b] = tickAt(hour*12+b, item, 0)
 	}
-	return hourSums[h] + summaryOf(marketItems+1, probe(i))
+	return summaryOf(item, ticks[:]...)
 }
 
-func rollupStored(db *sql.DB, requests int) error {
+func (m market) rollupWant() func(int) float64 {
+	sums := make([]float64, m.hours) // filled on first use
+	return func(i int) float64 {
+		h := i % m.hours
+		if sums[h] == 0 {
+			for item := 1; item <= m.items; item++ {
+				sums[h] += hourOf(h, item)
+			}
+		}
+		return sums[h] + summaryOf(m.items+1, probe(i))
+	}
+}
+
+func (m market) rollupStored(db *sql.DB, requests int) error {
 	var asks, probes int64
-	for b := range marketBuckets {
-		for item := 1; item <= marketItems; item++ {
+	for b := range m.buckets() {
+		for item := 1; item <= m.items; item++ {
 			asks += tickAt(b, item, 0).highVolume
 		}
 	}
-	for i := requests - marketHours; i < requests; i++ {
+	for i := requests - m.hours; i < requests; i++ {
 		probes += probe(i).highVolume
 	}
 	return errors.Join(
-		expect(db, "SELECT count(*), sum(ask_volume) FROM hourly", marketHours*(marketItems+1), asks+probes),
-		expect(db, fmt.Sprintf("SELECT sum(ask_volume) FROM hourly WHERE item_id = %d", marketItems+1), probes),
-		expect(db, "SELECT count(*), min(bid_quantile), max(bid_quantile) FROM hourly_rolled", marketHours, quantile, quantile))
+		expect(db, "SELECT count(*), sum(ask_volume) FROM hourly", m.hours*(m.items+1), asks+probes),
+		expect(db, fmt.Sprintf("SELECT sum(ask_volume) FROM hourly WHERE item_id = %d", m.items+1), probes),
+		expect(db, "SELECT count(*), min(bid_quantile), max(bid_quantile) FROM hourly_rolled", m.hours, quantile, quantile))
 }
 
 // stream reads buckets in key order.
-func stream(s *store.Store) func(int) (float64, error) {
+func (m market) stream(s *store.Store) func(int) (float64, error) {
 	return func(i int) (sum float64, err error) {
-		first := marketStart + int64(pick(i, marketBuckets-streamBuckets))*300
+		first := marketStart + int64(pick(i, m.buckets()-streamBuckets))*300
 		err = s.ScanBucketVolumes(first, first+(streamBuckets-1)*300, func(v store.BucketVolume) error {
 			sum += float64(v.TS + 2*v.ItemID + 3*v.Volume)
 			return nil
@@ -218,10 +228,10 @@ func stream(s *store.Store) func(int) (float64, error) {
 	}
 }
 
-func streamWant(i int) (sum float64) {
-	first := pick(i, marketBuckets-streamBuckets)
+func (m market) streamWant(i int) (sum float64) {
+	first := pick(i, m.buckets()-streamBuckets)
 	for b := first; b < first+streamBuckets; b++ {
-		for item := 1; item <= marketItems; item++ {
+		for item := 1; item <= m.items; item++ {
 			t := tickAt(b, item, 0)
 			sum += float64(marketStart + int64(b)*300 + 2*int64(item) + 3*(t.highVolume+t.lowVolume))
 		}
@@ -229,8 +239,8 @@ func streamWant(i int) (sum float64) {
 	return sum
 }
 
-func marketUnchanged(db *sql.DB, _ int) error {
+func (m market) unchanged(db *sql.DB, _ int) error {
 	return errors.Join(
-		expect(db, "SELECT count(*) FROM five_minute", marketBuckets*marketItems),
+		expect(db, "SELECT count(*) FROM five_minute", m.buckets()*m.items),
 		expect(db, "SELECT count(*) FROM hourly", 0))
 }

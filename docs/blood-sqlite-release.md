@@ -6,8 +6,13 @@ is not selected anywhere: merging, `release.yml` and the deploy workflow keep
 building the Go flip. Reasons and evidence are in
 [DECISIONS.md](research/blood-sqlite/DECISIONS.md) under P1.
 
-**Do not activate it yet.** It first needs the performance comparison (V4),
-including a pass on native Linux amd64, and the packaged rehearsal (P2).
+**Do not activate it yet.** All of these come first:
+
+- [ ] The performance comparison (V4) passes on an idle **native Linux amd64** host:
+  `bash tools/blood-sqlite/checks/V4.sh`. So far it has [run on macOS arm64
+  only](../tools/blood-sqlite/perf/README.md#releases). The speed and memory of the
+  candidate on Linux amd64 are unmeasured, and timings under emulation do not count.
+- [ ] The packaged rehearsal (P2).
 
 ## Build
 

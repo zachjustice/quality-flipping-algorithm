@@ -5,6 +5,12 @@
 //	client -mode generate -workload NAME -db FILE write the fixture
 //	client -mode run -workload NAME -db FILE      time a workload on a copy of it
 //	client -mode verify -workload NAME -db FILE   check what that run stored
+//
+// The suite "release" has databases of its own, and modes that take their
+// directory and the flip to start: fixture, release, stored, trace, fullscan and
+// restricted (release.go). They need the build tag "release". Without it client
+// links no more than its own suites use, because the pages of a larger program
+// would count as peak memory and hide a part of any difference.
 package main
 
 import (
@@ -132,13 +138,13 @@ var workloads = map[string]workload{
 		}},
 	"insert": {requests: 3000, warmup: 300, rows: insertRows, prepare: insert, stored: insertStored,
 		want: func(int) float64 { return insertRows }},
-	"journal": {requests: 60000, warmup: 1000, rows: 3, prepare: journal, stored: journalStored,
+	"journal": {requests: 60000, warmup: 1000, rows: 3, prepare: journalStep, stored: journalStored,
 		want: func(i int) float64 { return float64(i/orders) + 1 }},
 
 	"window": {requests: 1000, warmup: 2 * windowSlots, rows: windowItems, market: window, stored: windowStored,
 		want: func(int) float64 { return windowItems }},
-	"rollup": {requests: 1000, warmup: 5 * marketHours, rows: 14*marketItems + 3, market: rollup, stored: rollupStored, want: rollupWant},
-	"stream": {requests: 1000, warmup: 100, rows: streamBuckets * marketItems, market: stream, stored: marketUnchanged, want: streamWant},
+	"rollup": {requests: 1000, warmup: 5 * loops.hours, rows: 14*loops.items + 3, market: loops.rollup, stored: loops.rollupStored, want: loops.rollupWant()},
+	"stream": {requests: 1000, warmup: 100, rows: streamBuckets * loops.items, market: loops.stream, stored: loops.unchanged, want: loops.streamWant},
 }
 
 func lookup(ctx context.Context, db *sql.DB) (func(int) (float64, error), error) {
@@ -204,9 +210,9 @@ func insert(_ context.Context, db *sql.DB) (func(int) (float64, error), error) {
 
 func statusFor(i int) string { return [...]string{"filled", "partly filled", "cancelled"}[i%3] }
 
-// journal is a read, an update and an audit row in one immediate transaction,
+// journalStep is a read, an update and an audit row in one immediate transaction,
 // with prepared statements on one connection as the journal's cache keeps them.
-func journal(ctx context.Context, db *sql.DB) (func(int) (float64, error), error) {
+func journalStep(ctx context.Context, db *sql.DB) (func(int) (float64, error), error) {
 	conn, err := db.Conn(ctx)
 	if err != nil {
 		return nil, err
@@ -380,6 +386,22 @@ func peak() (int64, error) {
 	return int64(u.Maxrss), err
 }
 
+// settings asks a connection of db for the version and settings it runs with.
+func settings(db *sql.DB, s *perf.Sample) error {
+	if err := db.QueryRow("SELECT sqlite_version()").Scan(&s.SQLite); err != nil {
+		return err
+	}
+	for _, p := range []string{"journal_mode", "synchronous", "cache_size", "busy_timeout", "foreign_keys", "page_size",
+		"wal_autocheckpoint", "mmap_size", "temp_store"} {
+		var v string
+		if err := db.QueryRow("PRAGMA " + p).Scan(&v); err != nil {
+			return fmt.Errorf("%s: %w", p, err)
+		}
+		s.Settings[p] = v
+	}
+	return nil
+}
+
 func run(name, path string) (perf.Sample, error) {
 	w, ok := workloads[name]
 	if !ok {
@@ -399,16 +421,8 @@ func run(name, path string) (perf.Sample, error) {
 		return s, err
 	}
 	defer db.Close()
-	if err := db.QueryRow("SELECT sqlite_version()").Scan(&s.SQLite); err != nil {
+	if err := settings(db, &s); err != nil {
 		return s, err
-	}
-	for _, p := range []string{"journal_mode", "synchronous", "cache_size", "busy_timeout", "foreign_keys", "page_size",
-		"wal_autocheckpoint", "mmap_size", "temp_store"} {
-		var v string
-		if err := db.QueryRow("PRAGMA " + p).Scan(&v); err != nil {
-			return s, fmt.Errorf("%s: %w", p, err)
-		}
-		s.Settings[p] = v
 	}
 
 	// Request handlers pass contexts that can be cancelled.
@@ -471,16 +485,21 @@ func verify(name, path string) error {
 	return errors.Join(expect(db, "PRAGMA integrity_check", "ok"), w.stored(db, w.warmup+w.requests))
 }
 
+// releaseMode is set by the build tag "release".
+var releaseMode func(mode, name, dir, flip string) error
+
 func main() {
-	mode := flag.String("mode", "", "generate, run or verify")
+	mode := flag.String("mode", "", "see the package comment")
 	name := flag.String("workload", "", "one of perf.Suites")
 	path := flag.String("db", "", "database file")
+	dir := flag.String("dir", "", "directory of databases, for the suite release")
+	flip := flag.String("flip", "", "flip of the same engine, for the suite release")
 	flag.Parse()
 	var err error
 	switch *mode {
 	case "generate":
 		if workloads[*name].market != nil {
-			err = generateMarket(*path)
+			err = loops.generate(*path)
 		} else {
 			err = generate(*path)
 		}
@@ -493,6 +512,9 @@ func main() {
 		err = verify(*name, *path)
 	default:
 		err = fmt.Errorf("unknown mode %q", *mode)
+		if releaseMode != nil {
+			err = releaseMode(*mode, *name, *dir, *flip)
+		}
 	}
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "client:", err)
