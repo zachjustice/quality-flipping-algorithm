@@ -67,6 +67,46 @@ static void first_opens(void) {
     close(ready[1]);
 }
 
+// Another process converts the file to WAL while a session that leaves the mode
+// alone is being set up.
+static int convert(void *ctx, int action, const char *name, const char *arg,
+                   const char *schema, const char *source) {
+    static int converted;
+    if (action != SQLITE_PRAGMA || strcmp(name, "synchronous") || converted++) return SQLITE_OK;
+    sqlite3 *other;
+    REQUIRE(sqlite3_open("converted.db", &other) == SQLITE_OK);
+    expect((uint64_t)(uintptr_t)other, "PRAGMA journal_mode=WAL", "wal");
+    REQUIRE(sqlite3_exec(other, "INSERT INTO t VALUES(8)", NULL, NULL, NULL) == SQLITE_OK);
+    *(sqlite3 **)ctx = other;
+    return SQLITE_OK;
+}
+
+static sqlite3 *converter;
+static int install_convert(sqlite3 *db, char **error, const sqlite3_api_routines *api) {
+    return sqlite3_set_authorizer(db, converter ? NULL : convert, &converter);
+}
+
+static void converted_meanwhile(void) {
+    Error e = {0};
+    uint64_t h = bsq_open_options(BYTES("converted.db"), 0, 0, 2, 0, 0, OUT(e));
+    REQUIRE(h && !bsq_exec(h, BYTES("CREATE TABLE t(id)"), OUT(e)));
+    expect(h, "PRAGMA journal_mode", "delete");
+    REQUIRE(!bsq_close(h, OUT(e)));
+    REQUIRE(sqlite3_auto_extension((void (*)(void))install_convert) == SQLITE_OK);
+    h = bsq_open_options(BYTES("converted.db"), 0, 0, 2, 0, 0, OUT(e));
+    sqlite3_reset_auto_extension();
+    REQUIRE(converter);
+    if (!h) fprintf(stderr, "%s\n", (const char *)e + sizeof(uint32_t));
+    REQUIRE(h && !bsq_error_code(OUT(e)));
+    expect(h, "PRAGMA journal_mode", "wal");
+    expect(h, "PRAGMA synchronous", "2");
+    expect(h, "SELECT id FROM t", "8");
+    REQUIRE(!bsq_exec(h, BYTES("INSERT INTO t VALUES(9)"), OUT(e)));
+    expect((uint64_t)(uintptr_t)converter, "SELECT sum(id) FROM t", "17");
+    REQUIRE(!bsq_close(h, OUT(e)));
+    REQUIRE(sqlite3_close(converter) == SQLITE_OK);
+}
+
 static void invalid_options(uint32_t mode, uint32_t wal, uint32_t sync, uint32_t ms) {
     Error e = {0};
     REQUIRE(!bsq_open_options(BYTES("invalid.db"), mode, wal, sync, 1, ms, OUT(e)));
@@ -97,6 +137,7 @@ static void disposable_only(void) {
 int main(void) {
     alarm(15);
     first_opens();
+    converted_meanwhile();
     disposable_only();
     Error memory = {0};
     REQUIRE(!bsq_open(BYTES(":memory:"), 0, OUT(memory)));

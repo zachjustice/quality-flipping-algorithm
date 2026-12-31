@@ -1,5 +1,5 @@
-// Command probe is what V1.sh builds twice, once with each SQLite driver, to
-// compare them. It prints everything a driver returned, so that the same
+// Command probe is what V1.sh and V2.sh build twice, once with each SQLite
+// driver, to compare them. It prints everything a driver returned, so that the same
 // command on both builds must print the same.
 //
 //	probe create JOURNAL             a new journal, as flip creates it
@@ -9,6 +9,9 @@
 //	probe erase JOURNAL ACCOUNT      deletes an Account
 //	probe race JOURNAL WRITER        serves the key on each line of stdin
 //	probe market DB                  writes and reads market.db through internal/store
+//	probe collect DB                 stores the window of each time on stdin (session.go)
+//	probe session DB[PARAMETERS]     runs each statement on stdin (session.go)
+//	probe check JOURNAL              checks a restored copy, as flip does
 //
 // The journal's tables are named only in testdata, because SQL on them belongs
 // to internal/journal.
@@ -81,6 +84,16 @@ func run(ctx context.Context, args []string) error {
 		return race(ctx, args[0], args[1], os.Stdin)
 	case command == "market" && len(args) == 1:
 		return market(args[0])
+	case command == "collect" && len(args) == 1:
+		return collect(args[0], os.Stdin)
+	case command == "session" && len(args) == 1:
+		return session(ctx, args[0], os.Stdin)
+	case command == "check" && len(args) == 1:
+		j, err := journal.Open(args[0])
+		if err != nil {
+			return err
+		}
+		return errors.Join(j.CheckRestoredCopy(ctx), j.Close())
 	}
 	return fmt.Errorf("unknown command %q", args)
 }

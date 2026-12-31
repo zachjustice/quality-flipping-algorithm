@@ -186,14 +186,7 @@ static uint32_t verify_rollback_access(sqlite3 *db, ErrorOut err) {
 static uint32_t configure(sqlite3 *db, ErrorOut err, OpenOptions o) {
   const char *journal = o.mode == BSQ_PART ? "off" : o.wal ? "wal" : NULL;
   uint32_t rc;
-  Scalar original = {0};
-  if (!journal) {
-    int status = sqlite3_exec(db, "PRAGMA journal_mode", read_scalar, &original, NULL);
-    if (status != SQLITE_OK) return fail_db(err, db, status);
-    if (original.rows != 1 || !original.value[0] || !strcmp(original.value, "off"))
-      return fail_code(err, BSQ_SESSION, "invalid initial journal mode");
-    journal = original.value;
-  } else {
+  if (journal) {
     rc = verify(db, err, o.wal ? "PRAGMA journal_mode=WAL" : "PRAGMA journal_mode=OFF", journal);
     if (rc) return rc;
   }
@@ -204,8 +197,19 @@ static uint32_t configure(sqlite3 *db, ErrorOut err, OpenOptions o) {
            o.sync, o.fk, read_only(o.mode));
   int status = sqlite3_exec(db, setup, NULL, NULL, NULL);
   if (status != SQLITE_OK) return fail_db(err, db, status);
-  rc = verify(db, err, "PRAGMA journal_mode", journal);
-  if (rc) return rc;
+  Scalar found = {0};
+  if (journal) {
+    rc = verify(db, err, "PRAGMA journal_mode", journal);
+    if (rc) return rc;
+  } else {
+    // Another process may convert the file at any time, also during this setup,
+    // so there is no earlier mode to compare with.
+    status = sqlite3_exec(db, "PRAGMA journal_mode", read_scalar, &found, NULL);
+    if (status != SQLITE_OK) return fail_db(err, db, status);
+    if (found.rows != 1 || !found.value[0] || !strcmp(found.value, "off"))
+      return fail_code(err, BSQ_SESSION, "invalid journal mode");
+    journal = found.value;
+  }
 #ifndef _WIN32
   if (!read_only(o.mode) && o.mode != BSQ_PART && strcmp(journal, "wal")) {
     rc = verify_rollback_access(db, err);

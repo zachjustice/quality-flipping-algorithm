@@ -947,3 +947,56 @@ Signatures and the library revision are unchanged.
 
 Run `bash tools/blood-sqlite/checks/B3.sh` with the prerequisites of `build.sh`
 and F6. It needs no idle machine. Linux amd64 has not been run.
+
+## V2 • Crashes, faults and contention
+
+`checks/v2` drives processes of both builds of `checks/v1/probe` on the same
+files. Every crash is examined by both builds, each on its own copy, and both
+must find the same whole transactions, integrity_check=ok and no foreign key
+violation.
+
+**One fault was found, in the library.** An open that leaves the journal mode
+alone read the mode before and after its setup and refused the file with wrapper
+error 1009 if the two differed. They differ when another process converts the
+file to WAL in between. Two flips that start on a new journal at the same moment
+do that, since the version check opens the file without WAL. 60 repetitions of
+the start test produced 9 such failures. With the fix, 60 produced none. The
+mode is now read once, after the setup, and only "off" is refused. An open that
+asks for WAL still has to get it. `checks/F4.c` converts the file at exactly that
+point. Signatures and the library revision are unchanged.
+
+**Crash points.** `checks/V2-fault.c` is preloaded and logs each write, sync and
+truncation of the main file and the WAL. The test rebuilds the files after every
+single change of a workload with commits, spilled frames, a rollback and three
+kinds of checkpoint. It keeps all writes, as after a kill, and then loses those
+that were not yet synced, in four ways including single sectors of 512 bytes, as
+after a power loss. The same check must report losses for a writer with
+synchronous=NORMAL and for a checkpoint whose WAL is gone. Real kills at chosen
+calls, at random moments of `internal/journal` and `internal/store` and during an
+upgrade come on top, since only they leave a real `-shm` file and a surviving
+process behind.
+
+The model believes the disk when a sync returns. On macOS fsync does not empty
+the drive's own cache. SQLite needs `PRAGMA fullfsync` for that. Neither build
+sets it, so both have the same exposure there, and this was not changed.
+
+**Faults.** Both builds return the same codes: 13 for a full disk, 778 for a
+failed write, 1034 for a failed sync, 1546 for a failed truncation. EIO on a read
+is 11, because SQLite takes it for a damaged file, other read errors are 266. A
+commit whose sync failed is reported as failed and is invisible to everyone, but
+its frames are in the WAL. If the machine stops before the next write, recovery
+may bring it back whole. That is SQLite's behaviour on both drivers and the
+reason not to take a failed commit for proof that nothing was stored.
+
+A checkpoint that fails while a connection closes is not reported. The restored
+copy is still safe, because `CheckRestoredCopy` runs a checkpoint of its own and
+reports that one.
+
+**Not covered.** The library calls of the reference can only be intercepted on
+macOS, so on Linux the injected faults reach the candidate alone. Kills and
+contention use both there too. No real power loss, full volume or network file
+system was tried.
+
+Run `bash tools/blood-sqlite/checks/V2.sh` with the prerequisites of `build.sh`,
+F4 and S2. It needs no idle machine and takes about two minutes. Linux amd64 has
+not been run.
