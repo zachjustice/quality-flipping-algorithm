@@ -924,3 +924,26 @@ length, which traps.
 
 Run `bash tools/blood-sqlite/checks/B2.sh` with the prerequisites of `build.sh`
 and S2. It needs no idle machine. Linux amd64 has not been run.
+
+## B3 • Stopped retries
+
+`bsqlite_v1_fetch` keeps a row that did not fit for the next call. That call
+packed the row without looking at its request, so a cancelled or expired request
+still got it. Now the row counts as one that was just found: if the request of
+the retry has stopped, the call returns 9 or 1010 with no rows, a paused write is
+taken back and the statement is reset. Only the request of the retry matters. If
+another one found the row and was cancelled since, the row is delivered.
+
+As F6 requires, a PRAGMA that took effect is still reported after a stop. The
+VM shows this for checkpoints and journal modes. For an assignment such as
+`busy_timeout=123`, the first call accepts the setting, so the statement
+remembers that its waiting row is about one. A call without a request does not
+watch settings. If it ran the assignment, a later retry with a stopped request
+reports the stop although the setting has changed.
+
+The check runs once per retry and not for every row. The Go driver retries
+under the same request, so a context that ends in between now stops it there.
+Signatures and the library revision are unchanged.
+
+Run `bash tools/blood-sqlite/checks/B3.sh` with the prerequisites of `build.sh`
+and F6. It needs no idle machine. Linux amd64 has not been run.

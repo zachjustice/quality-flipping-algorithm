@@ -276,6 +276,59 @@ static void *cancel_soon(void *request) {
   return NULL;
 }
 
+typedef struct { uint64_t request; _Atomic int go; int delay; } Race;
+
+static void spin(int n) {
+  for (volatile int i = 0; i < n; ++i) {}
+}
+
+static void *cancel_on_go(void *arg) {
+  Race *race = arg;
+  while (!atomic_load(&race->go)) {}
+  spin(race->delay);
+  assert(bsq_cancel(race->request));
+  return NULL;
+}
+
+// A cancellation that races with the retry for a row that did not fit gives
+// the row or the error, never both, and a write is stored only if it was
+// reported done. In some rounds one side is sure to be first.
+static void raced_retries(uint64_t h) {
+  Error err;
+  int64_t info[5];
+  uint8_t tiny[1], out[64];
+  assert(!bsq_exec(h, TEXT("CREATE TABLE raced(n)"), OUT(err)));
+  uint64_t read = prepared(h, "SELECT 33");
+  uint64_t write = prepared(h, "INSERT INTO raced VALUES(1), (2) RETURNING n");
+  int64_t rows = 0;
+  enum { CANCEL_FIRST, RETRY_FIRST, ORDERS = 50 };
+  for (int i = 0; i < 2000; ++i) {
+    int writes = i & 1, order = i / 2 % ORDERS, lead = (order - ORDERS / 2) * 40;
+    uint64_t s = writes ? write : read;
+    Race race = {.request = bsq_request(60000), .delay = lead < 0 ? -lead : 0};
+    pthread_t thread;
+    assert(!pthread_create(&thread, NULL, cancel_on_go, &race));
+    assert(bsq_fetch(race.request, s, NULL, 0, 1, OUT(tiny), info, 5, OUT(err)) == SQLITE_ROW && !info[0]);
+    if (order != RETRY_FIRST) atomic_store(&race.go, 1);
+    if (order == CANCEL_FIRST) assert(!pthread_join(thread, NULL));
+    else spin(lead);
+    uint32_t rc = bsq_fetch(race.request, s, NULL, 0, !writes, OUT(out), info, 5, OUT(err));
+    atomic_store(&race.go, 1);
+    if (order != CANCEL_FIRST) assert(!pthread_join(thread, NULL));
+    assert(bsq_release(race.request));
+    if (order == CANCEL_FIRST) assert(rc == SQLITE_INTERRUPT && !info[0]);
+    if (order == RETRY_FIRST) assert(rc != SQLITE_INTERRUPT);
+    if (rc == SQLITE_INTERRUPT) assert(writes || !info[0]);
+    else if (writes) assert(rc == SQLITE_DONE && info[0] == 2);
+    else assert(rc == SQLITE_ROW && info[0] == 1 && out[1] == 33);
+    if (rc == SQLITE_DONE) rows += 2;
+    if (rc == SQLITE_ROW) assert(!bsq_reset(s, OUT(err)));
+    assert(!bsq_has_statements(h, 1) && !sqlite3_is_interrupted((sqlite3 *)(uintptr_t)h) && !targets);
+    assert(scalar(h, "SELECT count(*) FROM raced") == rows);
+  }
+  assert(!bsq_finalize(read, OUT(err)) && !bsq_finalize(write, OUT(err)));
+}
+
 // Another thread or the deadline stops a call that would never end.
 static void stopped_calls(uint64_t h) {
   Error err;
@@ -316,6 +369,7 @@ int main(void) {
   unfinished_writes(h);
   unreadable_value(h);
   pragmas(h);
+  raced_retries(h);
   stopped_calls(h);
   assert(!bsq_close(h, OUT(err)));
   puts("batches passed");

@@ -200,6 +200,18 @@ func runWriteInto(request, s uint64, out []int64) error {
 		C.size_t(len(out)), e.ptr()))
 }
 
+type batch struct{ rows, bytes, columns, recompiled, writes int64 }
+
+// fetch reports whether there may be more rows. args are packed.
+func fetch(request, s uint64, args []byte, max uint32, rows []byte) (more bool, info batch, err error) {
+	var e errBuf
+	var v [5]C.int64_t
+	p, n := data(args)
+	out, room := data(rows)
+	status := C.bsqlite_fetch(C.uint64_t(request), C.uint64_t(s), p, n, C.uint32_t(max), out, room, &v[0], e.ptr())
+	return status == row, batch{int64(v[0]), int64(v[1]), int64(v[2]), int64(v[3]), int64(v[4])}, e.check(status)
+}
+
 func shape(s uint64) (params, columns uint32, err error) {
 	var e errBuf
 	var v [2]C.uint32_t

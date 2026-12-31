@@ -127,7 +127,8 @@ pub fn run_write(request: u64, stmt: u64, mut out: [i64], mut err: [u8]) -> u32 
 ///
 /// `info` gets five numbers, also on failure: rows in `rows`, bytes they take, columns, how often SQLite recompiled
 /// the statement (columns may differ then), whether it can write. If the first row does not fit, there are no rows
-/// and the bytes say how large the buffer must be.
+/// and the bytes say how large the buffer must be. That row waits for the next call, which does not return it if its
+/// request has stopped by then, unless the row reports a PRAGMA that already took effect.
 @export("bsqlite_v1_fetch")
 pub fn fetch(request: u64, stmt: u64, args: [u8], max: u32, mut rows: [u8], mut info: [i64], mut err: [u8]) -> u32 needs { bloody_sqlite.DbHandles } {
     status(bloody_sqlite.DbHandles.fetch(request, stmt, args, max, mut rows, mut info, mut err))

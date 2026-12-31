@@ -706,6 +706,7 @@ typedef struct Statement {
   uint32_t slots, missing;
   uint8_t named;                  // has a :name, @name or $name parameter
   uint8_t undelivered;            // bsq_fetch stopped on this row before copying it
+  uint8_t accepted;               // that row reports a setting its request has already changed
   uint8_t bound[];
 } Statement;
 
@@ -1497,7 +1498,7 @@ static uint32_t run_batch(uint64_t id, Statement *s, const uint8_t *args, size_t
   if (s->phase == ST_READY) rc = bind_packed(s, args, an, err);
   else if (an) rc = fail_code(err, BSQ_BAD_ARG, "reset before binding");
   if (!rc && id) rc = pin(id, err, &r);
-  int undelivered = s->undelivered;
+  int undelivered = s->undelivered, accepted = s->accepted;
   if (!rc) {
     rc = check_step(s, err);
     if (rc && r) unpin(r);
@@ -1518,7 +1519,13 @@ static uint32_t run_batch(uint64_t id, Statement *s, const uint8_t *args, size_t
     if (!undelivered) {
       rc = r ? step_request(&scope, s->vm) : (uint32_t)sqlite3_step(s->vm);
       if (rc != SQLITE_ROW) break;
+      accepted = r && scope.settings.kind;
       if (r) scope.settings.kind = 0; // accepted, a later failure must not undo it
+    } else if (r && !accepted && stopped(r) && !bsq_step_has_result(s->vm)) {
+      // The caller never got this row, so it can still be cancelled like one
+      // that was just found. What already took effect must be reported.
+      rc = cancel_step(s->vm);
+      break;
     }
     undelivered = 0;
     if (!rows.data) continue;
@@ -1560,6 +1567,7 @@ static uint32_t run_batch(uint64_t id, Statement *s, const uint8_t *args, size_t
   info[INFO_ROWID] = sqlite3_last_insert_rowid(db);
   step_result(s, rc);
   s->undelivered = (uint8_t)undelivered;
+  s->accepted = (uint8_t)accepted;
   if (rc == SQLITE_ROW) return rc;
   uint32_t cleanup = bsq_reset(handle, err.data, err.len);
   return cleanup ? cleanup : SQLITE_DONE;
