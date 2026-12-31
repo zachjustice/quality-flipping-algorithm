@@ -1000,3 +1000,50 @@ system was tried.
 Run `bash tools/blood-sqlite/checks/V2.sh` with the prerequisites of `build.sh`,
 F4 and S2. It needs no idle machine and takes about two minutes. Linux amd64 has
 not been run.
+
+## V3 • Backup, restore, deletion and privacy
+
+No production code changed and no difference between the drivers was found.
+`checks/v3` runs both compiled flips on the same journals with `FLIP_NOW` and
+compares files, reports and refusals. Each result is also compared with what the
+fixture says it must be, since most of this is Go code that both builds share.
+`testdata/account.sql` fills every table for two Accounts, and an empty one fails
+the test.
+
+**Backups.** Either build's backup, taken while a commit is only in the WAL,
+restores on either build to the same journal, with the same receipts, fresh
+resets and Stripe obligations. So do the backups of every older schema version.
+Those of v13 to v20 with trading records are refused by both, because
+`restore-check` cannot be told which Character they belong to. A backup taken
+while the other build commits is a prefix of its commits.
+
+**Deletion** is compared row by row. Only the anonymous security events and the
+cancellation may be new, and no other row may move.
+
+**Exports** get their ids from `crypto/rand` and `uuid`. The `export` command of
+the probe seeds both, so that the two exports can be compared row by row. The
+exports of flip itself are searched for the text and numbers that only the
+excluded columns hold. The same search finds them all in the journal.
+
+**Messages.** The two drivers mark SQLite's text differently (see V1). One more
+difference shows here: Blood reads page one when it connects, the reference with
+the first statement. A file that is no database is therefore reported with
+`journal: inspect PATH` in front on Blood. The code is 26 on both.
+
+**Found on both builds and not changed**, since it is a choice about the product:
+
+- A deletion leaves the text of the deleted rows in free pages of `journal.db`,
+  and `restore-check` leaves it in the restored copy, until SQLite reuses the
+  pages. `secure_delete` is off in both. Backups and exports are clean, because
+  `VACUUM INTO` copies only live rows.
+- The database of a research export gets the mode that the umask allows, usually
+  0644. Its manifest, backups and restored journals are 0600.
+
+**Zero timeouts.** Since F2 one connection at a time is set up in a process, for
+all files together. An open without `_busy_timeout` tries once, so it can fail
+with "connection setup busy" because of an unrelated file. flip always passes
+5,000 ms. New code and tests that open files in parallel must do so too.
+
+Run `bash tools/blood-sqlite/checks/V3.sh` with the prerequisites of `build.sh`,
+as an unprivileged user. It needs no idle machine and takes about 90 seconds.
+Linux amd64 has not been run.

@@ -1,4 +1,4 @@
-// Command probe is what V1.sh and V2.sh build twice, once with each SQLite
+// Command probe is what V1.sh, V2.sh and V3.sh build twice, once with each SQLite
 // driver, to compare them. It prints everything a driver returned, so that the same
 // command on both builds must print the same.
 //
@@ -12,6 +12,7 @@
 //	probe collect DB                 stores the window of each time on stdin (session.go)
 //	probe session DB[PARAMETERS]     runs each statement on stdin (session.go)
 //	probe check JOURNAL              checks a restored copy, as flip does
+//	probe export JOURNAL OUT         a research export with repeatable ids (export.go)
 //
 // The journal's tables are named only in testdata, because SQL on them belongs
 // to internal/journal.
@@ -94,6 +95,8 @@ func run(ctx context.Context, args []string) error {
 			return err
 		}
 		return errors.Join(j.CheckRestoredCopy(ctx), j.Close())
+	case command == "export" && len(args) == 2:
+		return export(ctx, args[0], args[1])
 	}
 	return fmt.Errorf("unknown command %q", args)
 }
