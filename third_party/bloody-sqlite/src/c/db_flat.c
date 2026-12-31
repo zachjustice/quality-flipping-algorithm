@@ -1279,6 +1279,16 @@ uint32_t bsq_bind_bytes(uint64_t h, uint32_t i, const uint8_t *p, size_t n, uint
   return bind_slice(statement(h), i, p, n, 0, (ErrorOut){error, cap});
 }
 
+// For a caller that names the storage class by number.
+uint32_t bsq_bind_unknown(uint64_t handle, uint32_t i, uint8_t *error, size_t cap) {
+  Statement *s = statement(handle);
+  ErrorOut err = {error, cap};
+  if (!s->vm) return retired(err);
+  LOCK_DB(sqlite3_db_handle(s->vm));
+  uint32_t failure = begin_bind(s, i, err);
+  return failure ? failure : fail_code(err, BSQ_BAD_ARG, "unknown storage class");
+}
+
 // Column count is available before stepping. Every getter needs a current
 // row, even if a cancelled step left SQLite paused on a previous row.
 uint32_t bsq_column_count(uint64_t handle) {

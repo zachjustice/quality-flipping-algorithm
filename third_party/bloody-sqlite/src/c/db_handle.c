@@ -380,7 +380,7 @@ static uint32_t bind(uint64_t raw, uint32_t i, uint32_t type, int64_t number, co
     case SQLITE_BLOB: return bsq_bind_bytes(raw, i, p, n, err.data, err.len);
     case SQLITE_NULL: return bsq_bind_null(raw, i, err.data, err.len);
   }
-  return fail(err, BSQ_BAD_ARG, "unknown storage class");
+  return bsq_bind_unknown(raw, i, err.data, err.len);
 }
 
 uint32_t bsq_h_bind(uint64_t h, uint32_t i, uint32_t type, int64_t number, const uint8_t *p, size_t n,

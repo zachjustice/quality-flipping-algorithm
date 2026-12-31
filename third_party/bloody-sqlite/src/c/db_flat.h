@@ -40,6 +40,8 @@ uint32_t bsq_bind_i64(uint64_t s, uint32_t i, int64_t v, uint8_t *error, size_t 
 uint32_t bsq_bind_f64(uint64_t s, uint32_t i, double v, uint8_t *error, size_t cap);
 uint32_t bsq_bind_text(uint64_t s, uint32_t i, const uint8_t *p, size_t n, uint8_t *error, size_t cap);
 uint32_t bsq_bind_bytes(uint64_t s, uint32_t i, const uint8_t *p, size_t n, uint8_t *error, size_t cap);
+// Always fails. Leaves the slot unbound like any other failed bind.
+uint32_t bsq_bind_unknown(uint64_t s, uint32_t i, uint8_t *error, size_t cap);
 uint32_t bsq_column_count(uint64_t s);
 uint32_t bsq_column_name(uint64_t s, uint32_t c, uint8_t *out, size_t cap, uint8_t *error, size_t len);
 uint32_t bsq_column_type(uint64_t s, uint32_t c, uint8_t *error, size_t cap);

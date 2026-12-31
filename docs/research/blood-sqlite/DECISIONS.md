@@ -901,3 +901,26 @@ paused, and an ordinary reset or finalize then commits it as F8 describes.
 
 Run `bash tools/blood-sqlite/checks/B1.sh` with the prerequisites of `build.sh`
 and S2. It needs no idle machine. Linux amd64 has not been run.
+
+## B2 • Refused rebinds
+
+F7 says that a failed rebind leaves its slot unbound. `bsqlite_v1_bind` refused
+an unknown storage class before it reached the statement, so the old value
+stayed bound and the next step ran with it. An unknown class now goes through
+the same slot check as every other bind. The slot is unbound, other slots keep
+their values, and stepping fails with "missing statement argument" until the
+slot is bound again. A slot number out of range is now reported as such, before
+the class, as for a bad text length. On a statement that has started, the bind
+is refused and changes nothing. Signatures and the library revision are
+unchanged.
+
+`fetch` and `execute`, which the Go driver uses, were not affected. They unbind
+each slot before reading its class and reset the statement when an argument is
+refused.
+
+Calls refused before they reach the statement still change nothing: a bad
+handle, a connection in use, a missing error buffer or a null pointer with a
+length, which traps.
+
+Run `bash tools/blood-sqlite/checks/B2.sh` with the prerequisites of `build.sh`
+and S2. It needs no idle machine. Linux amd64 has not been run.

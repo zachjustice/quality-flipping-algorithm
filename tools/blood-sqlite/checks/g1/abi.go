@@ -50,6 +50,7 @@ const (
 	row       = 100
 	done      = 101
 	badArg    = 1<<31 + 1001
+	badShape  = 1<<31 + 1002
 	deadline  = 1<<31 + 1010
 	badHandle = 1<<31 + 1013
 	inUse     = 1<<31 + 1014
@@ -207,7 +208,6 @@ func shape(s uint64) (params, columns uint32, err error) {
 }
 
 func bind(s uint64, i int, v any) error {
-	var e errBuf
 	storage, number, bytes := C.BSQLITE_NULL, int64(0), []byte(nil)
 	switch v := v.(type) {
 	case int:
@@ -224,6 +224,12 @@ func bind(s uint64, i int, v any) error {
 	default:
 		panic(v)
 	}
+	return bindAs(s, i, uint32(storage), number, bytes)
+}
+
+// bindAs passes any number as the storage class.
+func bindAs(s uint64, i int, storage uint32, number int64, bytes []byte) error {
+	var e errBuf
 	p, n := data(bytes)
 	return e.check(C.bsqlite_bind(C.uint64_t(s), C.uint32_t(i), C.uint32_t(storage), C.int64_t(number), p, n, e.ptr()))
 }

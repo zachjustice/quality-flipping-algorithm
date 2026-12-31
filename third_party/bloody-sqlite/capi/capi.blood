@@ -147,7 +147,8 @@ pub fn shape(stmt: u64, mut out: [u32], mut err: [u8]) -> u32 needs { bloody_sql
 }
 
 /// Binds slot `i`, counted from 1, by SQLite storage class: 1 integer in `number`, 2 real as its bits in `number`,
-/// 3 text and 4 blob in `bytes`, 5 NULL. SQLite copies the bytes.
+/// 3 text and 4 blob in `bytes`, 5 NULL. SQLite copies the bytes. If the value is refused, also for an unknown class,
+/// the slot is left unbound and the statement cannot step until it is bound again.
 @export("bsqlite_v1_bind")
 pub fn bind(stmt: u64, i: u32, storage: u32, number: i64, bytes: [u8], mut err: [u8]) -> u32 needs { bloody_sqlite.DbHandles } {
     status(bloody_sqlite.DbHandles.bind(stmt, i, storage, number, bytes, mut err))
