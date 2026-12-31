@@ -6,7 +6,6 @@
 set -euo pipefail
 cd "$(dirname "$0")/../../.."
 root=$(pwd -P)
-umask 022 # one of the backup tests needs a public file
 work=$(mktemp -d)
 work=$(cd "$work" && pwd -P)
 trap 'rm -rf "$work"' EXIT
@@ -72,7 +71,7 @@ chmod +x "$work/flip"
 (
     cd e2e
     export CGO_ENABLED=0 FLIP_BIN=$work/flip
-    tested 29 -run '^Test(AccountsAdminister|AccountsList|Compiled(AccountDeletion|Restore|Recovery|MultiAccount)|JournalBackup|HybridJournalBackup|JournalExportResearch|HarnessJournal)' .
+    tested 32 -run '^Test(AccountsAdminister|AccountsCreateTest|AccountsDeletePreview|AccountsList|Compiled(AccountDeletion|Restore|Recovery|MultiAccount)|JournalBackup|HybridJournalBackup|JournalExportResearch|HarnessJournal)' .
 )
 (
     source "$work/blood/go.env"

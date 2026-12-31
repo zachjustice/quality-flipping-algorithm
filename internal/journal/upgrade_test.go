@@ -968,8 +968,10 @@ func rowDigest(t *testing.T, db *sql.DB, oldColumns map[string][]string, renames
 var upgradeRewrites = map[int]map[string][]string{
 	19: {"plugin_sessions": {"client_id"}},
 	// Replays rendered before Characters existed are retired with their keys.
-	21: {"recommendations": {"request_key", "request_hash", "response_json"}},
+	21: {"recommendations": {"request_key", "response_json"}},
 	36: {"user_preferences": nil, "recommendations": {"preferences_version"}},
+	// A hash without its key is cleared.
+	43: {"recommendations": {"request_hash"}},
 	// target_state replaces it.
 	46: {"billing_increases": {"target_superseded"}},
 	// The weekly cutover starts without the daily usage.

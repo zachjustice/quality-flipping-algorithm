@@ -22,7 +22,7 @@ client=./tools/blood-sqlite/perf/client
 # A budget that cannot fail would prove nothing, nor would a client that hangs
 # on a wrong result.
 CGO_ENABLED=0 go vet -tags release ./tools/blood-sqlite/perf/...
-names='TestEvaluate TestExitStatus TestStatistics TestReleaseRules TestReleaseFacts TestKeptResults TestMixedFailureEndsClient'
+names='TestEvaluate TestExitStatus TestStatistics TestReleaseRules TestReleaseFacts TestKeptResults TestMixedFailureEndsClient TestFailuresEndTheServer'
 CGO_ENABLED=0 go test -count=1 -v -tags release -run "^(${names// /|})\$" ./tools/blood-sqlite/perf/compare "$client" > "$work/log" 2>&1 || { cat "$work/log" >&2; exit 1; }
 if grep -E '^ *--- SKIP' "$work/log"; then exit 1; fi
 for name in $names; do grep "^--- PASS: $name " "$work/log" || { echo "$name did not pass" >&2; exit 1; }; done

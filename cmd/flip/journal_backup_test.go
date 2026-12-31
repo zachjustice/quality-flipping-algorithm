@@ -264,6 +264,9 @@ func TestJournalBackupSettingsFailClosedWithoutTheirValues(t *testing.T) {
 	if err := os.WriteFile(publicLedger, []byte(`{"version":1,"receipts":[]}`), 0o644); err != nil {
 		t.Fatal(err)
 	}
+	if err := os.Chmod(publicLedger, 0o644); err != nil { // whatever the umask
+		t.Fatal(err)
+	}
 
 	for _, tc := range []struct {
 		name  string

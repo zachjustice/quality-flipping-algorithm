@@ -7,7 +7,6 @@
 set -euo pipefail
 cd "$(dirname "$0")/../../.."
 root=$(pwd -P)
-umask 022 # one of the backup tests needs a public file
 work=$(mktemp -d)
 work=$(cd "$work" && pwd -P)
 trap 'rm -rf "$work"' EXIT

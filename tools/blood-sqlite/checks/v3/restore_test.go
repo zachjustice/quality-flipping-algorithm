@@ -54,7 +54,8 @@ func TestDeletionRemovesOneAccountAndNothingElse(t *testing.T) {
 		}
 		for table, added := range map[string][]string{
 			"security_events": {`["event-1", 1, null, null, "password.changed", "success", null, "{}"]`,
-				`["event-3", 3, "` + bob + `", null, "operator.note", "success", null, "{}"]`},
+				`["event-3", 3, "` + bob + `", null, "operator.note", "success", null, "{}"]`,
+				`["event-4", 4, null, "` + bob + `", "operator.note", "success", null, "{}"]`},
 			"bootstrap_state":       {`[1, 1, null]`},
 			"billing_cancellations": {`["cus_1", "sub_1", 1800000000000, 1800000123100, 0, 1800000000000]`},
 		} {

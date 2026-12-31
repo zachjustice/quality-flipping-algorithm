@@ -6,7 +6,6 @@
 set -euo pipefail
 cd "$(dirname "$0")/../../.."
 root=$(pwd -P)
-umask 022 # one of the backup tests needs a public file
 work=$(mktemp -d)
 work=$(cd "$work" && pwd -P)
 trap 'rm -rf "$work"' EXIT
@@ -67,6 +66,6 @@ if grep 'modernc.org/sqlite' "$work/settings"; then echo 'The candidate links th
     clang -O1 -Wall -Wextra -Werror "${shared[@]}" "-I$work/blood/include" tools/blood-sqlite/checks/A1-trace.c \
         "-L$work/blood/lib" -lbsqlite_v1 "-Wl,-rpath,$work/blood/lib" ${libs[@]+"${libs[@]}"} -o "$work/trace"
     export A1_REFERENCE=$work/reference A1_CANDIDATE=$candidate A1_TRACER=$work/trace
-    tested 2 -tags bloodsqlite ./tools/blood-sqlite/checks/a1
+    tested 3 -tags bloodsqlite ./tools/blood-sqlite/checks/a1
     opens -race -tags bloodsqlite
 )

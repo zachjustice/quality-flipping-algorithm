@@ -310,8 +310,9 @@ DROP TABLE and a DELETE without WHERE free the whole B-tree in one opcode
 that never polls the flag. Cancellation takes effect only after it. The Go
 reference runs the same engine code. Leave it, since disabling the truncate
 optimization would make every such DELETE visit each row. A DELETE with a
-WHERE clause stops normally. An autocheckpoint runs after its commit is
-durable, so cancellation stops the copy and the write still succeeds.
+WHERE clause stops normally. The last phase of a VACUUM, which copies the new
+file back, does not stop either and then reports success. An autocheckpoint runs
+after its commit is durable, so cancellation stops the copy and the write still succeeds.
 
 Simultaneous first request opens exposed ThreadSanitizer reports in
 SQLite mutex initialization and the Unix VFS's randomnessPid. One opener
@@ -819,7 +820,7 @@ snapshot beside an open journal cannot be tested that way, because SQLite keeps
 the file open for as long as another connection holds a lock on it.
 
 **The journeys of `e2e`** for these commands need no Caddy and no network, so
-the gate runs all 29 on the Blood flip. The harness writes and reads the same
+the gate runs all 32 on the Blood flip. The harness writes and reads the same
 files with the reference driver. They would pass on either, so A1's tracer runs
 along, and `checks/a4` requires one connection per operation that was opened the
 right way and compiled its statements in order. An empty trace must fail. The
@@ -891,8 +892,8 @@ buffer of the wrong size. It answered BAD_ARG, then reset the statement, and
 that committed the paused write. In a transaction the rows stayed in it for the
 next COMMIT. Now every failure of the call takes the paused write back first,
 and with it the enclosing transaction, as for a bad request ID. If no write is
-paused, a refusal leaves the transaction alone. The Go driver always passes two
-slots and was not affected. Signatures and the library revision are unchanged.
+paused, a refusal leaves the transaction alone. The Go driver uses `execute` and
+`fetch`, not `run_write`, and was not affected. Signatures and the library revision are unchanged.
 
 Calls that are refused before they reach the statement still change nothing: a
 bad handle, a connection in use or a missing error buffer. The write stays
@@ -1085,7 +1086,8 @@ way to run the compiler under an emulator. On macOS both gave the same file.
 is cross-compiled on arm64, and the results run in an amd64 `ubuntu:24.04`
 container without network or added packages, as `nobody`, from a release that
 cannot be written. Go's garbage collector and preemption signals are off there,
-because S1 saw amd64 Go crash under emulation. This checks SQLite, the library and
+because S1 saw amd64 Go crash under emulation. The programs run on the QEMU of Debian 12,
+not on Docker's own (see END). This checks SQLite, the library and
 the packaging, not the Go runtime. On a Linux amd64 host the same gate runs
 natively with both on.
 
@@ -1156,8 +1158,8 @@ do not give the kept table. Timings are not repeated by CI, which has no idle ho
 `tools/blood-sqlite/rehearse.sh` packs both releases with `bundle.sh` and runs them.
 `checks/P2.sh` first shows that its rule for the results of e2e can fail, then runs
 it. No production code changed. The runs on macOS arm64 found no difference between
-the releases. The worker's sandbox blocks Docker and Chromium, so the Linux part and
-the browser journeys of e2e had not passed when this was written.
+the releases. The controller's run then passed in full: all 885 tests and subtests of
+e2e on each release on macOS arm64, and the journeys on Linux amd64 under emulation.
 
 **Where the journeys are.** `e2e/release_rehearsal_test.go`, behind the build tag
 `rehearsal`. The harness of e2e starts the web server beside the scorer, signs in,
@@ -1194,3 +1196,97 @@ not run P2.
 
 Run `bash tools/blood-sqlite/checks/P2.sh`. `--host` on macOS leaves Docker out and
 says nothing about Linux.
+
+## END • Final audit
+
+`checks/END.sh` runs after all other checks. It builds both flips from what git has,
+with an empty Go cache, and runs the whole suite on each driver there. It then ties
+the evidence to the commit: the Linux archives that P1 kept and the rehearsal of P2
+must be of the tree that is checked, and their names and results go to
+`.scratch/blood-sqlite/END/evidence.md`. No production code changed.
+
+**Every statement was read by a program.** A1 left open that a production statement
+which no test reaches could pass more arguments than it takes. Only Blood refuses
+that. `checks/end` type-checks `cmd` and `internal` and compares the parameters
+and arguments of each call. 489 calls match. Another 35 build their SQL or arguments
+as they run. Those were read by hand, and all match. The test lists them, so a new one
+can be read too. It also finds `time.Time`, named arguments and arguments to a
+script, and must find each of those in `testdata/faults`.
+
+**Open notes of earlier reviews, now closed:**
+
+| From | Was open | Now |
+| --- | --- | --- |
+| A1 | A backup test needed umask 022, which `test.sh` and the controller do not set | The test sets the mode of its file |
+| A2 | No test sent a textual ROLLBACK through a lost `sql.Tx` | The driver test does. It fails without the condition in `acknowledges` |
+| A3 | A failed control had a misleading message | It says what failed |
+| A4 | Three operator journeys were left out of the gate | It runs all 32 |
+| B1, F6 | Two wrong or incomplete sentences here | Corrected above |
+| V1 | `upgradeRewrites` named the wrong step for `request_hash` | It is under 43, the step that clears it |
+| V3 | No security event had the deleted Account as its actor only | One has, and stays without its actor |
+| V3 | `cmd/misses` and `cmd/profile` were untested on Blood | Same output as the reference on synthetic files, checked once by hand |
+| P1 | `--host`, and P1 on native Linux, left the Go caches of `p1/steps.sh` behind, 1 GB a run. 13 runs had left 12.6 GB on a nearly full disk | Each step removes its files. A run leaves none |
+| V4 | No test for the server that outlived a failed client | `TestFailuresEndTheServer`. It fails without either fix |
+
+**Accepted, with the reason:**
+
+- DROP TABLE, a DELETE without WHERE and the end of a VACUUM cannot be cancelled. The
+  reference has the same engine.
+- The bulk helpers of F9 stay unhardened, since nothing can call them.
+- A part file that cannot be removed after a failed integrity check has no test. The
+  mode has no number in the ABI, so flip cannot reach it.
+- G2, A3 and V4 depend on an idle machine and a steady disk (see G2). An unresolved
+  run is not a pass and is repeated. No limit was changed. It happened once in the
+  controller's run for END: storage slowed down for both engines, and G2 passed when it was
+  run again. It can happen again.
+
+**For the maintainer to decide, the same on both drivers:** deleted text stays in
+free pages of `journal.db`, and the database of a research export gets the mode that
+the umask allows (see V3).
+
+**Closed: a crash in P1 on emulated Linux amd64 was the emulator's.** In the controller's
+first run of all gates for END, `flip journal backup` of the packed candidate ended with
+SIGSEGV and an empty stderr. Docker's machine on this Mac emulates with QEMU 7.0.0. The same
+backup was repeated there on the kept archives with a core limit of 0. Runs that ended with 139:
+
+| Release | QEMU 7.0.0 of Docker | QEMU 7.2 |
+| --- | --- | --- |
+| candidate | 13 of 2,200 | 0 of 2,200 |
+| Go fallback, without Blood or cgo | 7 of 2,200 | 0 of 2,000 |
+
+- The fallback crashes in the same way, so the cause is not in the candidate. The difference
+  between 13 and 7 is not significant.
+- QEMU prints `qemu: uncaught target signal` when a signal ends the emulated program, unless
+  it tried to write a core and failed. With a core limit of 0 it did so for a program that
+  was ended on purpose, and for none of the 20 crashes. So QEMU itself crashed. The rule was
+  read in the code of 7.2, and 7.0.0 kept to it in that control. The fault inside QEMU was
+  not looked for.
+- Another 200 runs of the candidate with the tracer had no crash, so the tracer has not seen one.
+- On macOS arm64, 4,800 backups, and 7,200 cycles of open, write and close under sanitizers,
+  found nothing.
+
+This says nothing about native Linux amd64, which stays open below.
+
+**Which QEMU runs what.** P1 and the journeys of P2 now start every flip and every test
+program on the QEMU 7.2 of Debian 12, by name. P1 already fetched it for the Blood compiler.
+The shell and the short-lived `flip-score`, which `flip scorer` starts, still run on Docker's.
+The emulator registered in Docker's machine is shared with other projects and was not
+changed. The gates do not repeat a crashed command or accept its status, since that would
+also hide a fault of the candidate. S1 still runs its short probe on Docker's emulator.
+
+**Reading another crash.** P1 first ends a program with SIGSEGV and says whether the emulator
+reports it. `A1-trace.c` reports a fault outside Go code, since Go says nothing about one on a
+thread that it did not start, and a test makes such a thread fault to show it.
+
+| On stderr | The fault was in |
+| --- | --- |
+| `trace: signal` and `trace: in FILE` | that file, in the emulated program |
+| only `qemu: uncaught target signal` | the emulated program, or QEMU while it ran it |
+| `QEMU internal` or nothing | QEMU |
+
+**Open until a native Linux amd64 host has run them:** the speed and memory of V4, e2e
+on the Linux archives, and the correctness checks other than P1 and the journeys of
+P2. They are the open items at the top of the release runbook.
+
+Run `bash tools/blood-sqlite/checks/END.sh` after P1 and P2 on the same tree. `--host`
+leaves the evidence out. It needs no idle machine and takes about five minutes.

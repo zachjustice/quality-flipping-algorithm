@@ -78,7 +78,7 @@ link_without() (
     if [[ $built -ne 0 && ! -s "$work/wanted" ]]; then cat "$work/link" >&2; exit 1; fi
 )
 link_without bsq_run_write
-grep -qx bsq_run_write "$work/wanted" || { echo 'A missing function goes unnoticed' >&2; exit 1; }
+grep -qx bsq_run_write "$work/wanted" || { echo 'The control failed: the library links without bsq_run_write, which it should need' >&2; exit 1; }
 link_without bsq_insert_u32 bsq_insert_i64 bsq_insert_text
 if [[ -s "$work/wanted" ]]; then
     echo 'The library uses a bulk helper:' >&2

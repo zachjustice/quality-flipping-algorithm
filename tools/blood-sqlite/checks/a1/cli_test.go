@@ -9,6 +9,7 @@ import (
 	"bytes"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -67,7 +68,12 @@ func newSite(t *testing.T, flip, tracer, api string) site {
 }
 
 func (s site) command(trace string, args ...string) *exec.Cmd {
-	cmd := exec.Command(s.flip, args...)
+	argv := append([]string{s.flip}, args...)
+	// P1 names one where Docker's own emulator crashes at random.
+	if emulator := os.Getenv("A1_EMULATOR"); emulator != "" {
+		argv = append([]string{emulator}, argv...)
+	}
+	cmd := exec.Command(argv[0], argv[1:]...)
 	cmd.Dir = s.dir
 	cmd.Env = []string{"HOME=" + s.dir, "PATH=" + os.Getenv("PATH"), "TMPDIR=" + filepath.Join(s.dir, "tmp"),
 		"FLIP_NOW=" + now, "FLIP_API_BASE=" + s.api}
@@ -302,6 +308,25 @@ func TestEveryOpenPathReachesOnlyTheSelectedDriver(t *testing.T) {
 				t.Errorf("%q on one site: the reference printed\n%s\nand the candidate\n%s", args, a, b)
 			}
 		}
+	}
+}
+
+// Go ends without a word when a thread that it did not start faults, as the
+// library's timer could. The tracer must say where, or such a crash of the
+// candidate could not be told from one of the emulator that P1 may run in.
+func TestTheTracerReportsAFaultOutsideGo(t *testing.T) {
+	s := newSite(t, setting(t, "A1_CANDIDATE"), setting(t, "A1_TRACER"), "http://127.0.0.1:1")
+	cmd := s.command(filepath.Join(s.dir, "trace"), "accounts", "list")
+	cmd.Env = append(cmd.Env, "BSQLITE_TRACE_FAULT=1")
+	out, err := cmd.CombinedOutput()
+	var exit *exec.ExitError
+	if !errors.As(err, &exit) || exit.ExitCode() != -1 {
+		t.Fatalf("flip was not ended by a signal: %v\n%s", err, out)
+	}
+	want := regexp.MustCompile(`(?m)^trace: signal \d+ code \d+ at address 0x[0-9a-f]+, pc 0x[0-9a-f]+\ntrace: in \S*` +
+		regexp.QuoteMeta(filepath.Base(s.tracer)) + `\+0x[0-9a-f]+, after `)
+	if !want.Match(out) {
+		t.Errorf("the tracer reported\n%s", out)
 	}
 }
 

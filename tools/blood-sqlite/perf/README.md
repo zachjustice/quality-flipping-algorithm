@@ -81,6 +81,20 @@ runs 14 and 15. In 16 and 17 the disk hardly stalled. Journal requests/s was
 1.160 and 1.173 of the reference, whose spread was 1.03 and 1.02. Stalls took
 0.40 s and 0.12 s a run for the reference, 0.47 s and 0.14 s for Blood.
 
+Up to END eleven more runs measured something: ten passes and one unresolved. The
+unresolved one was in the final check of all gates on 2026-12-31. The next G2.sh, with
+the same driver and rules, passed:
+
+| Run | Power, free disk space | Noisy metrics of 16 | Reference spread of journal requests/s | Longest journal request | Verdict |
+| --- | --- | --- | ---: | ---: | --- |
+| 12:00, in G2.sh | battery, not recorded | 2: journal p99 and requests/s | 1.98 | 940 ms | unresolved |
+| 12:13, in G2.sh | battery, 13 GB | 0 | 1.02 | 8 ms | pass |
+
+In the first, rounds 0 to 2 were as fast as in a passing run. From then on both engines
+took up to 2.4 times as long for `journal`, and at most 1.11 times for the rest. That is the
+storage again. Its cause is not known: the second run had the same power and a disk 98% full.
+`host.txt` now records the free space.
+
 Run 15 in full, the pass with the least room. The first two numbers are medians
 over the rounds, the ratio is the median of the paired ratios:
 

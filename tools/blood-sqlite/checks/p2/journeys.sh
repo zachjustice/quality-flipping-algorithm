@@ -3,7 +3,8 @@
 # in the container that can run them. Neither a compiler nor a network is needed.
 #   journeys.sh SOURCE RELEASES TOOLS
 # SOURCE is a checkout or the part of one that the tests read. RELEASES holds
-# candidate/ and fallback/. TOOLS holds the compiled test, trace and fault.
+# candidate/ and fallback/. TOOLS holds the compiled test, trace and fault. If
+# REHEARSAL_EMULATOR names an emulator, it runs the test and every flip.
 set -euo pipefail
 source=$1 releases=$2 tools=$3
 scratch=$(mktemp -d)
@@ -13,7 +14,7 @@ export REHEARSAL_FALLBACK=$releases/fallback REHEARSAL_CANDIDATE=$releases/candi
 export REHEARSAL_TRACER=$tools/trace REHEARSAL_INJECTOR=$tools/fault
 names='TestReleasesTakeOverFromEachOther TestTheCandidateFailsClosedWithoutItsLibrary TestAnInterruptedUpgradeIsFinishedByEitherRelease TestTheReleasesDifferOnlyInTheDriver'
 
-run() { (cd "$source/e2e" && "$tools/journeys" -test.v -test.timeout 20m -test.run "^(${1// /|})\$") > "$scratch/log" 2>&1; }
+run() { (cd "$source/e2e" && ${REHEARSAL_EMULATOR:+"$REHEARSAL_EMULATOR"} "$tools/journeys" -test.v -test.timeout 20m -test.run "^(${1// /|})\$") > "$scratch/log" 2>&1; }
 
 if ! run "$names"; then cat "$scratch/log" >&2; exit 1; fi
 if grep -E '^ *--- SKIP' "$scratch/log"; then exit 1; fi

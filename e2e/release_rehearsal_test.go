@@ -60,10 +60,15 @@ func releases(t *testing.T) (fallback, candidate release) {
 	return fallback, candidate
 }
 
-// use makes the harness start the programs of r from now on.
+// use makes the harness start the programs of r from now on. rehearse.sh names an
+// emulator for flip where Docker's own crashes at random.
 func (r release) use(t *testing.T) {
 	t.Helper()
-	t.Setenv("FLIP_BIN", filepath.Join(r.dir, "bin", "flip"))
+	flip := filepath.Join(r.dir, "bin", "flip")
+	if emulator := os.Getenv("REHEARSAL_EMULATOR"); emulator != "" {
+		flip = emulator + " " + flip // the harness takes a command of several words
+	}
+	t.Setenv("FLIP_BIN", flip)
 	t.Setenv("FLIP_BLOOD_SCORER", filepath.Join(r.dir, "bin", "flip-score"))
 }
 
@@ -630,7 +635,8 @@ func interrupt(t *testing.T, r release, w *harness.Workdir, fault string, serves
 	} else {
 		ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 		defer cancel()
-		cmd := exec.CommandContext(ctx, os.Getenv("FLIP_BIN"), "web")
+		argv := append(strings.Fields(os.Getenv("FLIP_BIN")), "web")
+		cmd := exec.CommandContext(ctx, argv[0], argv[1:]...)
 		cmd.Dir, cmd.Env = w.Dir, w.Env("", 0)
 		for name, value := range harness.ValidWebEnv(t, w.Dir, addr) {
 			cmd.Env = append(cmd.Env, name+"="+value)

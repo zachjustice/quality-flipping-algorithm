@@ -18,6 +18,8 @@ describe_host() {
     echo "host: $(uname -srm), $cpu"
     # A Mac on a nearly empty battery took twice as long, for either engine.
     if [[ $ext == dylib ]]; then echo "power: $(pmset -g batt | tr -s '\n\t' '  ')"; fi
+    # Storage stalls, which the journal workload feels, were more frequent on a full disk.
+    echo "disk: $(df -Pk . | awk 'NR == 2 {printf "%.0f GB free, %s used", $4 / 1048576, $5}')"
     go version
     clang --version | head -1
     echo "reference: $(go list -m modernc.org/sqlite)"

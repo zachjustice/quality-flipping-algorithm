@@ -6,8 +6,13 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
+	"net"
+	"net/http"
 	"os"
 	"os/exec"
+	"path/filepath"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -15,8 +20,16 @@ import (
 	"github.com/zachjustice/quality-flipping-algorithm/tools/blood-sqlite/perf"
 )
 
-// The test binary doubles as a client whose "mixed" has one request that fails.
+// The test binary doubles as a client whose "mixed" has one request that fails,
+// and as a flip whose web server answers only the first question.
 func TestMain(m *testing.M) {
+	if len(os.Args) == 2 && os.Args[1] == "web" {
+		time.AfterFunc(time.Minute, func() { os.Exit(1) }) // if nobody ends it
+		os.WriteFile("serving", []byte(os.Getenv("FLIP_WEB_ADDR")), 0o600)
+		http.HandleFunc("/api/tax-config", func(http.ResponseWriter, *http.Request) {})
+		fmt.Fprintln(os.Stderr, http.ListenAndServeTLS(os.Getenv("FLIP_WEB_ADDR"), os.Getenv("FLIP_WEB_TLS_CERT_FILE"), os.Getenv("FLIP_WEB_TLS_KEY_FILE"), nil))
+		os.Exit(1)
+	}
 	if failing := os.Getenv("FAILING_REQUEST"); failing != "" {
 		releaseMode = func(string, string, string, string) error { return overlapFailing(failing) }
 		main()
@@ -100,6 +113,47 @@ func TestMixedFailureEndsClient(t *testing.T) {
 			if status := cmd.ProcessState.ExitCode(); status != c.status || stderr.String() != c.stderr {
 				t.Errorf("exit status %d, want %d and %q\n%.2000s", status, c.status, c.stderr, stderr.String())
 			}
+		})
+	}
+}
+
+// A server that outlives a failed client would keep the machine busy during the
+// next timed run.
+func TestFailuresEndTheServer(t *testing.T) {
+	self, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	each := func(value string) string {
+		return "[" + strings.TrimSuffix(strings.Repeat(value+",", accountCount), ",") + "]"
+	}
+	for name, run := range map[string]func(dir string) error{
+		"web":     func(dir string) error { _, err := runWeb(dir, self); return err },
+		"sign in": func(dir string) error { return signIn(dir, self) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			dir := t.TempDir()
+			for file, text := range map[string]string{"journal.db": "", "owners.json": each("{}"), "sessions.json": each("[]")} {
+				if err := os.WriteFile(filepath.Join(dir, file), []byte(text), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := run(dir); err == nil || !strings.Contains(err.Error(), "/api/auth/csrf = 404") {
+				t.Fatalf("the client reports %v", err)
+			}
+			address, err := os.ReadFile(filepath.Join(dir, "serving"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			for range 100 {
+				c, err := net.Dial("tcp", string(address))
+				if err != nil {
+					return
+				}
+				c.Close()
+				time.Sleep(50 * time.Millisecond)
+			}
+			t.Error("the server still answers")
 		})
 	}
 }

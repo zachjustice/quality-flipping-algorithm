@@ -83,8 +83,9 @@ if [[ $mode == docker ]]; then
     bash "$work/$steps" pack "$work"
     container arm64 golang:1.26.12-bookworm "bash $steps inspect /work"
     # The production system, without a compiler or any package added. Nobody can
-    # write to the release there either.
-    docker run --rm --network none --platform linux/amd64 -v "$work:/work:ro" -w /work \
+    # write to the release there either. QEMU reports a program that a signal ends,
+    # unless it tried to write its core and failed. So it must not try.
+    docker run --rm --network none --platform linux/amd64 --ulimit core=0 -v "$work:/work:ro" -w /work \
         -e EMULATOR=/work/qemu-x86_64-static -e EMULATED=1 ubuntu:24.04 bash -euo pipefail -c "
         bash $steps install /work /opt/p1
         install -d -o nobody -g nogroup -m 0700 /tmp/nobody

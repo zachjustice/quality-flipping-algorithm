@@ -4,18 +4,70 @@
 //   call PID HANDLE SQL
 // The SQL is cut at 200 bytes and its line breaks become spaces. For fixtures
 // only, since a trace can contain user data.
+// It also reports a memory fault outside Go code on stderr. Go itself says nothing
+// about one on a thread that it did not start, such as the library's timer.
 #ifndef __APPLE__
 #define _GNU_SOURCE
-#include <dlfcn.h>
 #endif
+#include <dlfcn.h>
 #include <fcntl.h>
+#include <pthread.h>
+#include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/mman.h>
 #include <unistd.h>
+#ifndef __APPLE__
+#include <ucontext.h>
+#endif
 #include "bsqlite_v1.h"
 
 #define DONE 101u
+
+static void say(const char *line, int n) {
+  if (n > 0 && write(STDERR_FILENO, line, n) != n) _exit(99);
+}
+
+// Go keeps a handler that was there first and passes it the faults outside Go code.
+static void report(int number, siginfo_t *info, void *context) {
+  ucontext_t *c = context;
+#ifdef __APPLE__
+  void *pc = (void *)__darwin_arm_thread_state64_get_pc(c->uc_mcontext->__ss);
+#else
+  void *pc = (void *)c->uc_mcontext.gregs[REG_RIP];
+#endif
+  char line[512];
+  say(line, snprintf(line, sizeof line, "trace: signal %d code %d at address %p, pc %p\n", number, info->si_code,
+                     info->si_addr, pc));
+  // The loader may be what failed, so its answer comes last. The names of the
+  // file and of the symbol are cut, to leave the line whole.
+  Dl_info where;
+  if (dladdr(pc, &where) && where.dli_fname)
+    say(line, snprintf(line, sizeof line, "trace: in %.200s+0x%lx, after %.100s\n", where.dli_fname,
+                       (unsigned long)((char *)pc - (char *)where.dli_fbase), where.dli_sname ? where.dli_sname : "?"));
+  // The instruction runs again and ends the process as it would have.
+  signal(number, SIG_DFL);
+}
+
+__attribute__((constructor)) static void report_faults(void) {
+  struct sigaction a = {.sa_sigaction = report, .sa_flags = SA_SIGINFO | SA_ONSTACK};
+  sigemptyset(&a.sa_mask);
+  if (sigaction(SIGSEGV, &a, NULL) || sigaction(SIGBUS, &a, NULL)) abort();
+}
+
+static void *fault(void *page) {
+  *(volatile char *)page = 1;
+  return NULL;
+}
+
+// For the test of the report.
+static void fault_on_a_foreign_thread(void) {
+  pthread_t thread;
+  void *page = mmap(NULL, 4096, PROT_NONE, MAP_PRIVATE | MAP_ANON, -1, 0);
+  if (page == MAP_FAILED || pthread_create(&thread, NULL, fault, page)) abort();
+  pthread_join(thread, NULL);
+}
 
 static void record(const char *head, const uint8_t *text, size_t n) {
   const char *path = getenv("BSQLITE_TRACE");
@@ -59,6 +111,7 @@ uint32_t TRACED(bsqlite_v1_open)(uint64_t request, const uint8_t *path, size_t p
     snprintf(head, sizeof head, "open %d %llu %u %u %u %u", (int)getpid(), (unsigned long long)*handle, mode, wal,
              foreign_keys, busy_ms);
     record(head, path, path_len);
+    if (getenv("BSQLITE_TRACE_FAULT")) fault_on_a_foreign_thread();
   }
   return status;
 }

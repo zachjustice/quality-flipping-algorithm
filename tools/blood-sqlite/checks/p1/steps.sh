@@ -7,6 +7,10 @@ step=$1 dir=$2 prefix=${3:-}
 source=$dir/first/source
 builds=("$dir/first" "$dir/another/place")
 tests=$dir/tests
+# On the host nothing else removes this. The Go caches of a run take 1 GB.
+scratch=$(mktemp -d)
+scratch=$(cd "$scratch" && pwd -P)
+trap 'rm -rf "$scratch"' EXIT
 
 bundle() {
     local build
@@ -24,12 +28,11 @@ step_go() {
     # Separate caches, or the second build would only repeat what the first found.
     local build
     for build in "${builds[@]}"; do
-        GOCACHE=$(mktemp -d) bash "$build/source/tools/blood-sqlite/bundle.sh" go "$build/out"
+        GOCACHE=$(mktemp -d "$scratch/cache.XXXXXXXX") bash "$build/source/tools/blood-sqlite/bundle.sh" go "$build/out"
     done
     mkdir "$tests"
     export GOFLAGS='-mod=readonly -buildvcs=false' GOPROXY=off GOWORK=off
-    GOCACHE=$(mktemp -d)
-    export GOCACHE
+    export GOCACHE=$scratch/cache
     cd "$source"
     CGO_ENABLED=0 go test -c -o "$tests/bloodscore" ./internal/bloodscore
     source "$dir/first/out/stage/blood/go.env"
@@ -64,8 +67,7 @@ step_pack() {
 
 # What the files ask of the host. Only for Linux bundles.
 step_inspect() {
-    local scratch file newest extra
-    scratch=$(mktemp -d)
+    local file newest extra
     for kind in candidate fallback; do
         mkdir "$scratch/$kind"
         tar -xzf "$dir/first/out/$kind/release.tar.gz" -C "$scratch/$kind"
@@ -129,7 +131,7 @@ step_install() {
 tested() {
     local wanted=$1 program=$2 package=$3
     shift 3
-    if ! (cd "$source/$package" && "$tests/$program" -test.v -test.timeout 20m "$@") > "$scratch/log" 2>&1; then
+    if ! (cd "$source/$package" && ${EMULATED:+"$EMULATOR"} "$tests/$program" -test.v -test.timeout 20m "$@") > "$scratch/log" 2>&1; then
         cat "$scratch/log" >&2
         exit 1
     fi
@@ -139,12 +141,23 @@ tested() {
 }
 
 step_run() {
-    scratch=$(mktemp -d)
-    scratch=$(cd "$scratch" && pwd -P)
     if touch "$prefix/candidate/bin/written" 2> /dev/null; then echo 'The release is writable' >&2; exit 1; fi
     # Go's garbage collector and preemption signals crash under Docker's amd64
     # emulation (DECISIONS.md, S1). Neither is under test.
-    if [[ -n ${EMULATED:-} ]]; then export GOGC=off GODEBUG=asyncpreemptoff=1; fi
+    if [[ -n ${EMULATED:-} ]]; then
+        export GOGC=off GODEBUG=asyncpreemptoff=1
+        # Docker's own QEMU 7.0.0 crashes at random with either flip, so every flip
+        # and test runs on the staged one (DECISIONS.md, END).
+        export A1_EMULATOR=$EMULATOR
+        "$EMULATOR" --version | sed -n 1p
+        # Whether a crash without a word can be one of the program.
+        ("$EMULATOR" "$BASH" -c 'kill -SEGV $$' || true) > "$scratch/killed" 2>&1
+        if grep -q 'uncaught target signal' "$scratch/killed"; then
+            echo 'The emulator reports a program that a signal ends. A silent crash is its own.'
+        else
+            echo 'The emulator does not report a program that a signal ends. A silent crash can be of either.'
+        fi
+    fi
 
     # The packaged library goes before the one the tests were linked with.
     (
@@ -154,7 +167,7 @@ step_run() {
     )
     # Every command that opens a database, traced. Then without the library.
     A1_REFERENCE=$prefix/fallback/bin/flip A1_CANDIDATE=$prefix/candidate/bin/flip A1_TRACER=$tests/trace \
-        tested 2 a1 tools/blood-sqlite/checks/a1
+        tested 3 a1 tools/blood-sqlite/checks/a1
     # The rest of deploy/build-scorer.sh.
     cmp "$prefix/fallback/bin/flip-score" "$prefix/candidate/bin/flip-score"
     FLIP_BLOOD_SCORER=$prefix/candidate/bin/flip-score tested 3 bloodscore internal/bloodscore -test.run '^TestBlood'

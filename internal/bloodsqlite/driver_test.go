@@ -890,6 +890,11 @@ func TestStatementsAfterALostTransaction(t *testing.T) {
 			_, err = prepared.Exec()
 			wantCode(t, name+": prepared", err, abortRollback)
 			wantCode(t, name+": query", tx.QueryRow("INSERT INTO t VALUES(4) RETURNING n").Scan(new(int)), abortRollback)
+			// Only the methods of the sql.Tx end it.
+			_, err = tx.Exec("ROLLBACK")
+			wantCode(t, name+": rollback statement", err, abortRollback)
+			_, err = tx.Exec("INSERT INTO t VALUES(5)")
+			wantCode(t, name+": after the rollback statement", err, abortRollback)
 			if commit {
 				wantCode(t, name+": commit", tx.Commit(), abortRollback)
 			} else {

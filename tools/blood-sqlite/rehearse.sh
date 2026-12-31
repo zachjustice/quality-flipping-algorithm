@@ -109,12 +109,18 @@ if [[ -n $docker ]]; then
         apt-get install -y --no-install-recommends gcc-x86-64-linux-gnu libc6-dev-amd64-cross > /dev/null
         x86_64-linux-gnu-gcc -O1 -Wall -Wextra -shared -fPIC -I. A1-trace.c -ldl -o trace
         x86_64-linux-gnu-gcc -O1 -Wall -Wextra -U_FORTIFY_SOURCE -shared -fPIC -pthread V2-fault.c -o fault
-        chmod a+rx trace fault' > "$logs/linux-tools.log" 2>&1 || { cat "$logs/linux-tools.log" >&2; exit 1; }
+        chmod a+rx trace fault
+        cd /tmp
+        apt-get download qemu-user-static
+        dpkg-deb -x qemu-user-static*.deb qemu
+        install -m 0755 qemu/usr/bin/qemu-x86_64-static /tools/' > "$logs/linux-tools.log" 2>&1 || { cat "$logs/linux-tools.log" >&2; exit 1; }
     echo '== Journeys on linux-x86_64, emulated'
     # The production system without any package added. As in P1, Go runs without
-    # its garbage collector and preemption signals, which crash under emulation.
-    docker run --rm --network none --platform linux/amd64 -v "$linux:/work:ro" \
-        -e GOGC=off -e GODEBUG=asyncpreemptoff=1 ubuntu:24.04 bash -euo pipefail -c '
+    # its garbage collector and preemption signals, which crash under emulation, and
+    # QEMU writes no core, so that it reports a program that a signal ends. It is the
+    # QEMU of P1, since the one in Docker's machine crashes at random.
+    docker run --rm --network none --platform linux/amd64 --ulimit core=0 -v "$linux:/work:ro" \
+        -e GOGC=off -e GODEBUG=asyncpreemptoff=1 -e REHEARSAL_EMULATOR=/work/tools/qemu-x86_64-static ubuntu:24.04 bash -euo pipefail -c '
         for kind in candidate fallback; do
             mkdir -p "/opt/releases/$kind"
             tar -xzf "/work/bundles/$kind/release.tar.gz" -C "/opt/releases/$kind" --no-same-owner
