@@ -12,7 +12,10 @@ building the Go flip. Reasons and evidence are in
   `bash tools/blood-sqlite/checks/V4.sh`. So far it has [run on macOS arm64
   only](../tools/blood-sqlite/perf/README.md#releases). The speed and memory of the
   candidate on Linux amd64 are unmeasured, and timings under emulation do not count.
-- [ ] The packaged rehearsal (P2).
+- [ ] The packaged rehearsal (P2) passes on a **native Linux amd64** host, with the
+  commit to be installed: `bash tools/blood-sqlite/rehearse.sh`. On a Mac it runs the
+  whole e2e module on macOS archives, but on the Linux archives only the journeys of
+  [Rehearse](#rehearse), under emulation.
 
 ## Build
 
@@ -41,6 +44,21 @@ The [Blood SQLite candidate](../.github/workflows/blood-sqlite.yml) workflow bui
 both twice, checks them and keeps them for seven days as `blood-sqlite-releases`.
 It has no secrets and cannot deploy. `bash tools/blood-sqlite/checks/P1.sh` does the
 same locally, on a Mac through Docker.
+
+## Rehearse
+
+```sh
+bash tools/blood-sqlite/rehearse.sh
+```
+
+This packs both releases afresh and runs them on synthetic databases. It needs what
+the build and [e2e](../e2e/README.md) need, and Docker on a Mac. The releases take
+over the same files from each other six times, twice after a kill, with the web
+server, the scorer and commands. The candidate must fail to start without its
+library, and either release must finish an upgrade that was killed. The e2e module
+then runs once on each release. The archives it packs are deleted. The same commit
+and compilers give the same `RELEASE_ID`, which `releases.txt` beside the logs in
+`.scratch/blood-sqlite/P2/` records. Compare it with that of the archives to install.
 
 ## Activate
 
@@ -112,6 +130,11 @@ curl -fsS --retry 35 --retry-all-errors --retry-delay 5 --retry-max-time 180 --m
 systemctl start flip-backup.service
 )
 ```
+
+**If a release dies during a schema upgrade**, start either release again. The upgrade
+is one transaction, so the journal has the old version or the new one, and the next
+start finishes it. `journal.db.vOLD-pre-vNEW-*` beside it is a complete backup of the
+old version. Do not delete `journal.db-wal`, which can hold the whole upgrade.
 
 If the predecessor is a release from before these bundles, use the
 [manual release rollback](deployment-recovery.md#manual-release-rollback), and

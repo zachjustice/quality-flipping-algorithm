@@ -32,7 +32,8 @@ concurrency:
 jobs:
   # P1 packs both releases. The other checks run the reference and the candidate
   # against each other. S1 and F1 need Docker on a Mac. G2, A3 and V4 end in a
-  # benchmark, which a shared runner cannot decide.
+  # benchmark, which a shared runner cannot decide. P2 runs all of e2e twice, which
+  # PR CI has to split over eight runners.
   check:
     if: github.event.pull_request.draft != true
     strategy:

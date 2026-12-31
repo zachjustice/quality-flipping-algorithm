@@ -50,6 +50,13 @@ ALL_PROXY=http://127.0.0.1:1 HTTPS_PROXY=http://127.0.0.1:1 \
   NO_PROXY=127.0.0.1,localhost go test ./... -count=1
 ```
 
+### Two releases on the same files
+
+`release_rehearsal_test.go` has the build tag `rehearsal` and is not part of the
+suite. It runs two packaged releases in turns, for the
+[Blood SQLite candidate](../docs/blood-sqlite-release.md#rehearse).
+`tools/blood-sqlite/rehearse.sh` builds what it needs.
+
 ## Writing tests
 
 - `Workdir.Run` appends `--user DefaultOwnerID` to owner-scoped commands that

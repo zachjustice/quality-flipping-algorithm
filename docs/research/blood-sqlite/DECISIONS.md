@@ -1150,3 +1150,47 @@ waiting for good.
 
 **Kept results.** The gate evaluates them again and fails if they miss a limit or
 do not give the kept table. Timings are not repeated by CI, which has no idle host.
+
+## P2 • Release rehearsal
+
+`tools/blood-sqlite/rehearse.sh` packs both releases with `bundle.sh` and runs them.
+`checks/P2.sh` first shows that its rule for the results of e2e can fail, then runs
+it. No production code changed. The runs on macOS arm64 found no difference between
+the releases. The worker's sandbox blocks Docker and Chromium, so the Linux part and
+the browser journeys of e2e had not passed when this was written.
+
+**Where the journeys are.** `e2e/release_rehearsal_test.go`, behind the build tag
+`rehearsal`. The harness of e2e starts the web server beside the scorer, signs in,
+connects a Plugin and serves a Wiki, and it reads `FLIP_BIN` at every start, so one
+test can change releases. As a compiled test it also runs in the Linux container,
+which has no Go.
+
+**Selection** is taken from A1's tracer, by process: `flip web` opened only
+`journal.db`, `flip scorer` and `flip collect` only `market.db`, and each ran its
+statements in the Blood library. The fallback must leave no trace. The journeys must
+fail when either release has the other's flip, since everything else would pass. On
+Linux the fallback is static and cannot be traced. There P1's inspection shows that
+it needs no library.
+
+**Taking over.** Six shifts, starting with the fallback. The Browser session, the
+Plugin's credential and stored answers of the first last through all of them. One
+shift of each release ends with SIGKILL, and the next release, not the test, recovers
+its WAL. The test therefore reads only copies.
+
+**Interrupted upgrades** use V2's injector in the real `flip web`: before the
+transaction is in the WAL, between its commit and the sync, and in the checkpoint
+when the server stops. The last journal version is upgraded. V1 covers the older
+ones and V2 more points.
+
+**"Twice"** in SPEC.md is read as once on each release. Both must pass the same tests.
+One test may be skipped. It reads the memory of its own process, starts no flip and
+skips where a sandbox blocks `ps`.
+
+**Linux amd64.** On a Mac the rehearsal runs P1 for fresh Linux archives and then the
+journeys on them in the container. The e2e module does not run there: it needs
+Chromium, Gradle and the Go compiler, which crashes under emulation. A native Linux
+amd64 host runs everything, and the runbook lists that before activation. CI does
+not run P2.
+
+Run `bash tools/blood-sqlite/checks/P2.sh`. `--host` on macOS leaves Docker out and
+says nothing about Linux.
