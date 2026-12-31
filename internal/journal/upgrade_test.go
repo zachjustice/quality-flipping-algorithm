@@ -963,6 +963,52 @@ func rowDigest(t *testing.T, db *sql.DB, oldColumns map[string][]string, renames
 	return b.String()
 }
 
+// upgradeRewrites are the columns a step drops or changes on purpose, by the
+// version it upgrades from. A table without columns is dropped or emptied.
+var upgradeRewrites = map[int]map[string][]string{
+	19: {"plugin_sessions": {"client_id"}},
+	// Replays rendered before Characters existed are retired with their keys.
+	21: {"recommendations": {"request_key", "request_hash", "response_json"}},
+	36: {"user_preferences": nil, "recommendations": {"preferences_version"}},
+	// target_state replaces it.
+	46: {"billing_increases": {"target_superseded"}},
+	// The weekly cutover starts without the daily usage.
+	57: {"usage_windows": nil, "usage_ideas": nil, "usage_uses": nil, "usage_allocated_buys": nil},
+}
+
+// upgradeRenames maps the old names of tables and columns to today's. The one
+// rename so far is v15 to v16.
+func upgradeRenames(from int) map[string]string {
+	if from <= 15 {
+		return map[string]string{"runs": "recommendations", "run_id": "recommendation_id"}
+	}
+	return nil
+}
+
+// keptColumns lists, for db at version from, the columns whose values the
+// steps up to version to must keep, by their old names.
+func keptColumns(t *testing.T, db *sql.DB, from, to int) map[string][]string {
+	t.Helper()
+	renames := upgradeRenames(from)
+	kept := map[string][]string{}
+	for _, table := range tableNames(t, db) {
+		kept[table] = columnNames(t, db, table)
+		current := table
+		if n, ok := renames[table]; ok {
+			current = n
+		}
+		for step := from; step < to; step++ {
+			rewritten, ok := upgradeRewrites[step][current]
+			if ok && rewritten == nil {
+				delete(kept, table)
+				break
+			}
+			kept[table] = slices.DeleteFunc(kept[table], func(c string) bool { return slices.Contains(rewritten, c) })
+		}
+	}
+	return kept
+}
+
 // upgradeProblems builds a journal from the golden file of spec.version-1,
 // seeds representative rows, opens it with spec so the steps run, and returns
 // what is wrong: a result whose structure differs from a fresh journal's, or
@@ -992,34 +1038,8 @@ func upgradeProblems(t *testing.T, spec schemaSpec) (problems []string) {
 		t.Fatal(err)
 	}
 	fixture(t, db)
-	oldColumns := map[string][]string{}
-	for _, table := range tableNames(t, db) {
-		oldColumns[table] = columnNames(t, db, table)
-	}
-	// The one rename so far is v15 to v16. A later step that
-	// renames something adds its own entries here, keyed by what it upgrades from.
-	var renames map[string]string
-	if from == 15 {
-		renames = map[string]string{"runs": "recommendations", "run_id": "recommendation_id"}
-	}
-	// v19 to v20 drops plugin_sessions.client_id, so the digest compares the
-	// columns that remain.
-	if from == 19 {
-		oldColumns["plugin_sessions"] = slices.DeleteFunc(oldColumns["plugin_sessions"], func(c string) bool { return c == "client_id" })
-	}
-	// v46 to v47 replaces billing_increases.target_superseded with target_state.
-	if from == 46 {
-		oldColumns["billing_increases"] = slices.DeleteFunc(oldColumns["billing_increases"], func(c string) bool { return c == "target_superseded" })
-	}
-	if from == 36 {
-		delete(oldColumns, "user_preferences")
-		oldColumns["recommendations"] = slices.DeleteFunc(oldColumns["recommendations"], func(c string) bool { return c == "preferences_version" })
-	}
-	if from == 57 {
-		for _, table := range []string{"usage_windows", "usage_ideas", "usage_uses", "usage_allocated_buys"} {
-			delete(oldColumns, table)
-		}
-	}
+	renames := upgradeRenames(from)
+	oldColumns := keptColumns(t, db, from, spec.version)
 	before := rowDigest(t, db, oldColumns, nil)
 	beforeSeq := autoincrementCounters(t, db, renames)
 	if err := db.Close(); err != nil {

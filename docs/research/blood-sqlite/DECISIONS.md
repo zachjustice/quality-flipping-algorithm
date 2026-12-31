@@ -835,3 +835,50 @@ backup with the other, is V3.
 Run `bash tools/blood-sqlite/checks/A4.sh` with G2's prerequisites, clang and the
 module cache of `e2e`. It needs no idle machine and takes under two minutes.
 Linux amd64 has not been run.
+
+## V1 • Parity of SQL, schema and migrations
+
+No production code changed and no difference between the drivers was found. Two
+copies of SQLite in one process drop each other's file locks, so
+`checks/v1/probe` is built once with each driver and `checks/v1` compares what
+the two programs print. A dump has every schema object, every row with the type
+the driver gave it, integrity_check and foreign_key_check. Each build also dumps
+the other's files.
+
+**Migrations.** `TestUpgradeFromEveryGolden` in `internal/journal` takes a
+populated journal of every retained version, v13 to v59, through all its steps
+at once. Until now some steps had tests of their own, and only the last one was
+checked against the whole journal. It runs in both suites and compares schema,
+rows and AUTOINCREMENT counters with what the steps promise. Values that a step
+drops or changes on purpose are listed in `upgradeRewrites`, which the test of
+the last step shares. The gate keeps the files and repeats the upgrade on the
+backups of the other build, which is what happens when Blood first opens a
+production journal, or the reference an older one that Blood wrote. All four
+results are the same, with one clock and one source of ids.
+
+**Statements.** `testdata/journal.sql` covers the README's list on the current
+schema. Each statement states its result, so two builds that are wrong together
+fail as well. Extended codes and SQLite's own messages are the same. Only the
+prefix that a driver puts in front of a message differs, and nothing reads it.
+
+**Owners.** Two Accounts with two Characters each reuse every id through the
+public API of `internal/journal`. Each Portfolio reads only its own numbers, and
+deleting one Account leaves the other's rows as they were.
+
+**Races.** Two processes of each build ask for the same request keys on one
+journal. One answer is stored for each key and all four processes give it. This
+also shows that the two copies of SQLite respect each other's locks.
+
+**The whole suite** runs on both drivers, and the outcomes are compared down to
+the subtest. The candidate has one more test in `internal/journal`, for a
+guard that the reference lacks (see A2), and its own package. The 15 skipped
+tests are listed by name in `suites_test.go`. They need an environment variable
+and none is about storage. Another skip fails the gate.
+
+**Not covered.** The seeded journals have one trading Account, so a migration
+that mixes up Accounts would not show. The steps are the same Go code on both
+drivers. Crashes and disk faults are V2, restoring backups V3.
+
+Run `bash tools/blood-sqlite/checks/V1.sh` with G2's prerequisites, as an
+unprivileged user. It needs no idle machine and takes about five minutes. Linux
+amd64 has not been run.
