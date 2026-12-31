@@ -1067,8 +1067,8 @@ uint32_t bsq_step_request(uint64_t id, uint64_t handle, uint8_t *error, size_t c
 // Runs a write that has not started or is paused on a row through DONE.
 // result gets its change count and the connection's last insert rowid, read
 // before cleanup and only stored on success. consume finalizes the statement,
-// otherwise reset leaves it ready to bind again. Both happen on every path. id 0
-// runs without a request.
+// otherwise reset leaves it ready to bind again. Both happen on every path. On
+// failure they never commit a paused write. id 0 runs without a request.
 uint32_t bsq_run_write(uint64_t id, uint64_t handle, uint32_t consume, int64_t *result, size_t count,
                        uint8_t *error, size_t cap) {
   ErrorOut err = {error, cap};
@@ -1077,8 +1077,10 @@ uint32_t bsq_run_write(uint64_t id, uint64_t handle, uint32_t consume, int64_t *
   uint32_t rc;
   if (!s->vm) {
     rc = retired(err);
-  } else if (!s->dml || !result || count != 2) {
+  } else if (!s->dml) {
     rc = fail_code(err, BSQ_BAD_ARG, "expected INSERT, UPDATE or DELETE");
+  } else if (!result || count != 2) {
+    rc = fail_code(err, BSQ_BAD_ARG, "expected room for two numbers");
   } else {
     do {
       rc = id ? bsq_step_request(id, handle, error, cap) : bsq_step(handle, error, cap);
@@ -1088,11 +1090,10 @@ uint32_t bsq_run_write(uint64_t id, uint64_t handle, uint32_t consume, int64_t *
       done[0] = sqlite3_changes64(db);
       done[1] = sqlite3_last_insert_rowid(db);
       rc = 0;
-    } else {
-      // A rejected request never resumed the statement.
-      abort_paused_write(s);
     }
   }
+  // A rejected result buffer or request never resumed the statement.
+  if (rc && s->vm) abort_paused_write(s);
   // Keep the first error.
   uint8_t *out = rc ? NULL : error;
   uint32_t cleanup = consume ? bsq_finalize(handle, out, cap) : bsq_reset(handle, out, cap);

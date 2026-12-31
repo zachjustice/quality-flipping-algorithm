@@ -24,6 +24,12 @@ static uint32_t short_error(uint64_t db, size_t cap) {
   return bsqlite_leave(bsqlite_v1_close(db, cap ? err : NULL, cap), NULL);
 }
 
+// The raw export, with a result buffer of another size than the client header's.
+static uint32_t run_write_room(uint64_t request, uint64_t stmt, int64_t *out, size_t n, uint8_t *err) {
+  if (blood_thread_enter()) return BSQLITE_NO_THREAD;
+  return bsqlite_leave(bsqlite_v1_run_write(request, stmt, out, n, err, BSQLITE_ERROR_SIZE), err);
+}
+
 // Two writable buffers that overlap.
 static uint32_t overlap(uint64_t stmt, uint8_t *err) {
   uint8_t both[BSQLITE_ERROR_SIZE] = {0};
@@ -184,6 +190,13 @@ func runWrite(request, s uint64) (changes, rowid int64, err error) {
 	var v [2]C.int64_t
 	err = e.check(C.bsqlite_run_write(C.uint64_t(request), C.uint64_t(s), &v[0], e.ptr()))
 	return int64(v[0]), int64(v[1]), err
+}
+
+// runWriteInto gives the result len(out) numbers of room. nil is a null pointer.
+func runWriteInto(request, s uint64, out []int64) error {
+	var e errBuf
+	return e.check(C.run_write_room(C.uint64_t(request), C.uint64_t(s), (*C.int64_t)(unsafe.SliceData(out)),
+		C.size_t(len(out)), e.ptr()))
 }
 
 func shape(s uint64) (params, columns uint32, err error) {

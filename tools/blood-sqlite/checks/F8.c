@@ -599,24 +599,28 @@ static void plain_close(void) {
   close_db(peer);
 }
 
-static void cancelled(int transaction) {
+enum Refusal { CANCELLED, RELEASED, NO_ROOM, REFUSALS };
+
+static void not_completed(int transaction) {
   uint64_t h = open_db("cancel.db", 1), peer = open_db("cancel.db", 1);
   run(h, "CREATE TABLE IF NOT EXISTS t(v); DELETE FROM t; INSERT INTO t VALUES(4),(5)");
-  for (int stale = 0; stale <= 1; ++stale) {
+  for (enum Refusal why = 0; why < REFUSALS; ++why) {
     for (int consume = 0; consume <= 1; ++consume) {
       if (transaction) run(h, "BEGIN IMMEDIATE; INSERT INTO t VALUES(6)");
       uint64_t id = bsq_request(60000), s = prepare(h, "UPDATE t SET v=0 RETURNING v");
       assert(id && bsq_step_request(id, s, OUT(err)) == SQLITE_ROW);
-      // A released ID is rejected before the statement resumes.
-      assert(stale ? bsq_release(id) : bsq_cancel(id));
-      Result r;
-      assert(write_all(id, s, consume, &r) == (stale ? BSQ_BAD_ARG : SQLITE_INTERRUPT));
+      if (why == CANCELLED) assert(bsq_cancel(id));
+      if (why == RELEASED) assert(bsq_release(id));
+      Result r = unset;
+      // The last two are rejected before the statement resumes.
+      if (why == NO_ROOM) assert(bsq_run_write(id, s, consume, r.v, 1, OUT(err)) == BSQ_BAD_ARG && r.v[0] == unset.v[0]);
+      else assert(write_all(id, s, consume, &r) == (why == RELEASED ? BSQ_BAD_ARG : SQLITE_INTERRUPT));
       assert(!bsq_has_statements(h, 1) && bsq_has_statements(h, 0) == (uint32_t)!consume);
       // SQLite rolled the caller's transaction back with the write.
       assert(!bsq_in_transaction(h) && writer_free(peer));
       assert(scalar(peer, "SELECT sum(v) FROM t") == 9);
       if (!consume) assert(!bsq_finalize(s, OUT(err)));
-      if (!stale) assert(bsq_release(id));
+      if (why != RELEASED) assert(bsq_release(id));
     }
   }
   close_db(peer);
@@ -685,8 +689,8 @@ int main(void) {
   active_close(0);
   active_close(1);
   plain_close();
-  cancelled(0);
-  cancelled(1);
+  not_completed(0);
+  not_completed(1);
   untracked();
   failed_read();
   assert(!connections && !timer_running && !requests);

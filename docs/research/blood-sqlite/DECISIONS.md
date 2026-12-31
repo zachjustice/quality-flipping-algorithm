@@ -882,3 +882,22 @@ drivers. Crashes and disk faults are V2, restoring backups V3.
 Run `bash tools/blood-sqlite/checks/V1.sh` with G2's prerequisites, as an
 unprivileged user. It needs no idle machine and takes about five minutes. Linux
 amd64 has not been run.
+
+## B1 • Refused completions
+
+F8 says that a write is rolled back if its completion was requested but
+rejected. `run_write` kept to that for a bad request ID but not for a result
+buffer of the wrong size. It answered BAD_ARG, then reset the statement, and
+that committed the paused write. In a transaction the rows stayed in it for the
+next COMMIT. Now every failure of the call takes the paused write back first,
+and with it the enclosing transaction, as for a bad request ID. If no write is
+paused, a refusal leaves the transaction alone. The Go driver always passes two
+slots and was not affected. Signatures and the library revision are unchanged.
+
+Calls that are refused before they reach the statement still change nothing: a
+bad handle, a connection in use or a missing error buffer. The write stays
+paused, and an ordinary reset or finalize then commits it as F8 describes.
+`execute` and `fetch` with a wrong size of `out` or `info` are the same.
+
+Run `bash tools/blood-sqlite/checks/B1.sh` with the prerequisites of `build.sh`
+and S2. It needs no idle machine. Linux amd64 has not been run.

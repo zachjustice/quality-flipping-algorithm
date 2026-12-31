@@ -110,7 +110,8 @@ pub fn step(request: u64, stmt: u64, mut err: [u8]) -> u32 needs { bloody_sqlite
     status(bloody_sqlite.DbHandles.step(request, stmt, mut err))
 }
 
-/// Completes an INSERT, UPDATE or DELETE and resets it. Writes two numbers: rows changed, last rowid.
+/// Completes an INSERT, UPDATE or DELETE and resets it. Writes two numbers: rows changed, last rowid. If the request
+/// or the size of `out` is refused, a write paused on a row is rolled back, and with it any transaction it is in.
 @export("bsqlite_v1_run_write")
 pub fn run_write(request: u64, stmt: u64, mut out: [i64], mut err: [u8]) -> u32 needs { bloody_sqlite.DbHandles } {
     status(bloody_sqlite.DbHandles.run_write(request, stmt, mut out, mut err))
