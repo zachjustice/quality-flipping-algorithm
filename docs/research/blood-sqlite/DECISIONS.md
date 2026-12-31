@@ -1047,3 +1047,52 @@ with "connection setup busy" because of an unrelated file. flip always passes
 Run `bash tools/blood-sqlite/checks/V3.sh` with the prerequisites of `build.sh`,
 as an unprivileged user. It needs no idle machine and takes about 90 seconds.
 Linux amd64 has not been run.
+
+## P1 • Release bundles
+
+`tools/blood-sqlite/bundle.sh OUT` packs the candidate and the Go fallback from one
+source tree, in the layout that `deploy/deploy-release.sh` installs today. That
+script, `release.yml`, `deploy.yml` and `assemble-release.py` are unchanged, and the
+gate fails if the deployment mentions the candidate. Activation and rollback are in
+`docs/blood-sqlite-release.md`.
+
+**Names.** The deploy script takes a second release of the serving name for a retry
+and keeps the installed flip. Two builds of one commit under its hash would thus
+"switch" without switching. `RELEASE_ID` is 40 hex digits of the content's
+checksum instead. The next pushed deploy cannot compare such a name with a commit
+and therefore installs the Go flip, so the runbook pauses that workflow.
+
+**Order.** The fallback is installed before the candidate. Then a schema upgrade is
+done by the Go build, and the predecessor reads the journal. Otherwise the script
+would refuse to roll back.
+
+**Same bytes.** The library and flip-score were already the same from any
+directory. flip was not: cgo's flags put the output directory into its debug
+information and build ID. `build.sh` now leaves both out of flip. Tests still get
+debug information. The bundles have no VCS stamp, since the containers have no
+repository, and name their commit in a file. Other versions of Clang, the C
+compiler or npm packages give other bytes. CI builds on Ubuntu 24.04 and the
+local gate on Debian 12, so their archives differ.
+
+**Resolver.** With cgo, Go may use glibc's resolver, which opens netlink sockets.
+The units allow only AF_INET, AF_INET6 and AF_UNIX. The Linux candidate is built with `netgo` and
+`osusergo`, as the static fallback behaves, so SQLite stays the only difference.
+
+**flip-score** is built with the commands of `deploy/build-scorer.sh`, which has no
+way to run the compiler under an emulator. On macOS both gave the same file.
+
+**Linux on this Mac.** The Blood compiler runs under QEMU in an amd64 container, Go
+is cross-compiled on arm64, and the results run in an amd64 `ubuntu:24.04`
+container without network or added packages, as `nobody`, from a release that
+cannot be written. Go's garbage collector and preemption signals are off there,
+because S1 saw amd64 Go crash under emulation. This checks SQLite, the library and
+the packaging, not the Go runtime. On a Linux amd64 host the same gate runs
+natively with both on.
+
+**CI** is a workflow of its own. As a job of PR CI it would have decided about
+production deploys. It runs P1 and the correctness gates on `ubuntu-24.04`, three
+of them on macOS too, and no benchmark.
+
+Run `bash tools/blood-sqlite/checks/P1.sh` with Docker on macOS, or natively on
+Linux amd64 with `qemu-user-static`. `--host` on macOS needs no Docker, packs macOS
+bundles and says nothing about Linux.

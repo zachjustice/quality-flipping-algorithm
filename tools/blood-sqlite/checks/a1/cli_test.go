@@ -71,6 +71,12 @@ func (s site) command(trace string, args ...string) *exec.Cmd {
 	cmd.Dir = s.dir
 	cmd.Env = []string{"HOME=" + s.dir, "PATH=" + os.Getenv("PATH"), "TMPDIR=" + filepath.Join(s.dir, "tmp"),
 		"FLIP_NOW=" + now, "FLIP_API_BASE=" + s.api}
+	// P1 sets these where an emulator cannot run Go's garbage collector.
+	for _, name := range []string{"GOGC", "GODEBUG"} {
+		if value, ok := os.LookupEnv(name); ok {
+			cmd.Env = append(cmd.Env, name+"="+value)
+		}
+	}
 	if s.tracer != "" {
 		preload := "LD_PRELOAD"
 		if runtime.GOOS == "darwin" {
