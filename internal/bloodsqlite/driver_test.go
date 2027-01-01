@@ -677,7 +677,11 @@ func TestCancellation(t *testing.T) {
 		}
 		wantIs(t, name+" on a cancelled context", run(ctx), context.Canceled)
 		ctx, cancel = context.WithTimeout(bg, 30*time.Millisecond)
+		deadline, _ := ctx.Deadline()
 		wantIs(t, name+" with a deadline", run(ctx), context.DeadlineExceeded)
+		if early := time.Until(deadline); early > 0 {
+			t.Errorf("%s expired %v early", name, early)
+		}
 		cancel()
 		if n := value[int](t, db, "SELECT count(*) FROM t"); n != 0 {
 			t.Fatalf("%s stored %d rows", name, n)

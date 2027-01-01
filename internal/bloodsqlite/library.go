@@ -139,8 +139,10 @@ func startRequest(ctx context.Context) (request, error) {
 		if left <= 0 {
 			return request{}, context.DeadlineExceeded
 		}
-		// Round up, or the library would stop before the context ends.
-		budget = uint32(min((left+time.Millisecond-1)/time.Millisecond, math.MaxUint32))
+		// Round up and allow one extra millisecond because the library
+		// truncates its start time to whole milliseconds.
+		ms := (left-1)/time.Millisecond + 1
+		budget = uint32(min(ms+1, math.MaxUint32))
 	}
 	var id C.uint64_t
 	if status := C.bsqlite_request_start(C.uint32_t(budget), &id); status != statusDone {
@@ -201,6 +203,13 @@ func (c *conn) noteTransaction() {
 }
 
 func (c *conn) open(ctx context.Context, o options) error {
+	revision := uint32(C.bsqlite_revision())
+	if revision >= 1<<31 {
+		return newError(revision, "cannot read library revision")
+	}
+	if revision < C.BSQLITE_REVISION {
+		return fmt.Errorf("blood sqlite: library revision %d, need at least %d", revision, C.BSQLITE_REVISION)
+	}
 	q, err := startRequest(ctx)
 	if err != nil {
 		return err

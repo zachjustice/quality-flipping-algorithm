@@ -47,9 +47,14 @@ if [[ -z $host ]]; then
         printf 'sqlite %s\nplatform linux-amd64\ncommit %s\n' "$driver" "$commit" > "$work/build"
         head -n 3 "$work/$kind/BUILD" > "$work/built"
         diff "$work/build" "$work/built" >&2 || { echo "The kept $kind is not the $driver release of this commit. Run P1.sh again" >&2; exit 1; }
-        [[ $(shasum -a 256 < "$work/$kind/SHA256SUMS" | cut -c1-40) == $(cat "$releases/$kind/RELEASE_ID") ]] ||
+        id=$(cat "$releases/$kind/RELEASE_ID")
+        [[ $(shasum -a 256 < "$work/$kind/SHA256SUMS" | cut -c1-40) == "$id" ]] ||
             { echo "The RELEASE_ID of the kept $kind is not that of its archive" >&2; exit 1; }
-        echo "| $kind | $(cat "$releases/$kind/RELEASE_ID") | $(shasum -a 256 < "$releases/$kind/release.tar.gz" | cut -d' ' -f1) |" >> "$evidence"
+        if [[ $platform == linux-x86_64 ]]; then
+            grep -Fxq "$kind $id, platform linux-amd64, commit $commit" "$rehearsal/releases.txt" ||
+                { echo "P2 did not rehearse the kept $kind release. Run P2.sh again" >&2; exit 1; }
+        fi
+        echo "| $kind | $id | $(shasum -a 256 < "$releases/$kind/release.tar.gz" | cut -d' ' -f1) |" >> "$evidence"
     done
     [[ $(grep -c "commit $commit\$" "$rehearsal/releases.txt") == 2 ]] || { echo 'The rehearsal is not of this commit. Run P2.sh again' >&2; exit 1; }
     grep -q 'passed on each release' "$rehearsal/e2e.txt" || { echo 'e2e did not pass on both releases. Run P2.sh again' >&2; exit 1; }
