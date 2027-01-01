@@ -22,8 +22,7 @@ import (
 	"testing"
 )
 
-// Surplus arguments, time.Time, named arguments and arguments to a script are
-// errors on Blood only (internal/bloodsqlite, package comment).
+// Blood accepts positional parameters only. Scripts require Exec without arguments.
 func TestEveryStatementSuitsTheBloodDriver(t *testing.T) {
 	found := audit(t, "../../../..", "./cmd/...", "./internal/...")
 	for _, problem := range found.problems {
@@ -149,7 +148,8 @@ func (f *findings) inspect(info *types.Info, files *token.FileSet, call *ast.Cal
 	default:
 		return
 	}
-	switch strings.TrimSuffix(strings.ToLower(name.Name), "context") {
+	method := strings.TrimSuffix(strings.ToLower(name.Name), "context")
+	switch method {
 	case "exec", "query", "queryrow":
 	default:
 		return
@@ -171,17 +171,21 @@ func (f *findings) inspect(info *types.Info, files *token.FileSet, call *ast.Cal
 	arguments := call.Args[at+1:]
 	f.types(info, place, arguments)
 	query, whole := text(info, call.Args[at])
-	slots, statements := parameters(query)
+	slots, statements, named := parameters(query)
 	// A variable part of the SQL may hold the parameters that seem to be missing.
 	if query == "" || call.Ellipsis.IsValid() || !whole && slots != len(arguments) {
 		f.unread = append(f.unread, place)
 		return
 	}
 	f.checked++
-	if slots != len(arguments) {
+	if named {
+		f.problems = append(f.problems, place+": named placeholder")
+	} else if slots != len(arguments) {
 		f.problems = append(f.problems, fmt.Sprintf("%s: %d parameters, %d arguments", place, slots, len(arguments)))
 	}
-	if statements > 1 && len(arguments) > 0 {
+	if statements > 1 && method != "exec" {
+		f.problems = append(f.problems, place+": query of a script")
+	} else if statements > 1 && len(arguments) > 0 {
 		f.problems = append(f.problems, place+": arguments to a script")
 	}
 }
@@ -227,35 +231,38 @@ func text(info *types.Info, e ast.Expr) (sql string, whole bool) {
 	return "", false
 }
 
-// A string, a quoted name, a comment, a parameter, or the end of a statement.
-var lexeme = regexp.MustCompile("(?s)'[^']*'|\"[^\"]*\"|`[^`]*`|\\[[^]]*\\]|--[^\n]*|/\\*.*?\\*/|\\?[0-9]*|[:@$][A-Za-z_][A-Za-z0-9_]*|;")
+// Match quoted text, comments and parameters before individual non-space characters.
+var lexeme = regexp.MustCompile("(?s)'[^']*'|\"[^\"]*\"|`[^`]*`|\\[[^]]*\\]|--[^\n]*|/\\*.*?\\*/|\\?[0-9]*|[:@$][A-Za-z0-9_]+|\\S")
 
-// parameters returns SQLite's highest parameter number and how many statements
-// there are.
-func parameters(query string) (highest, statements int) {
+// parameters returns SQLite's highest parameter number, the statement count,
+// and whether any parameter is named.
+func parameters(query string) (highest, statements int, named bool) {
 	names := map[string]bool{}
-	for {
-		at := lexeme.FindStringIndex(query)
-		if at == nil {
-			break
+	inStatement := false
+	for _, found := range lexeme.FindAllString(query, -1) {
+		if strings.HasPrefix(found, "--") || strings.HasPrefix(found, "/*") {
+			continue
 		}
-		found := query[at[0]:at[1]]
-		rest := query[at[1]:]
+		if found == ";" {
+			inStatement = false
+			continue
+		}
+		if !inStatement {
+			statements++
+			inStatement = true
+		}
 		switch {
 		case found == "?":
 			highest++
 		case found[0] == '?':
 			n, _ := strconv.Atoi(found[1:])
 			highest = max(highest, n)
-		case strings.ContainsRune(":@$", rune(found[0])):
+		case len(found) > 1 && strings.ContainsRune(":@$", rune(found[0])):
 			if !names[found] {
 				names[found] = true
 				highest++
 			}
-		case found == ";" && strings.TrimSpace(rest) != "":
-			statements++
 		}
-		query = rest
 	}
-	return highest, statements + 1
+	return highest, statements, len(names) > 0
 }
