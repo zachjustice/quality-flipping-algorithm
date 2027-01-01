@@ -18,6 +18,7 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -334,10 +335,20 @@ func TestSessionHonorsFlipBin(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// Build it once here so the assertion is about which binary is USED, not
-	// about whether one exists.
-	bin, err := buildFlip(root, io.Discard)
-	if err != nil {
+	// Away from <root>/bin/flip, which a launcher that ignores FLIP_BIN would
+	// use. The other packages' tests are also running that one meanwhile, and CI
+	// builds it with another SQLite driver than this does.
+	if _, err := ensureWebDist(root, filepath.Join(root, "bin", "flip"), false, io.Discard); err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	bin := filepath.Join(dir, "bin", "flip")
+	build := exec.Command("go", "build", "-o", bin, "./cmd/flip")
+	build.Dir = root
+	if output, err := build.CombinedOutput(); err != nil {
+		t.Fatalf("go build: %v\n%s", err, output)
+	}
+	if err := os.Symlink(filepath.Join(root, "web"), filepath.Join(dir, "web")); err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv("FLIP_BIN", bin)

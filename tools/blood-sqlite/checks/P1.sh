@@ -27,12 +27,6 @@ case "$(uname -sm) ${1:-}" in
     *) echo "usage: P1.sh, or P1.sh --host on Darwin arm64" >&2; exit 2 ;;
 esac
 
-# Choosing the candidate for production is a step of the maintainer.
-if grep -rnE 'bloodsqlite|blood-sqlite|bsqlite' deploy .github/workflows/{deploy,release,pr-ci}.yml; then
-    echo 'The deployment must not know the candidate' >&2
-    exit 1
-fi
-
 mkdir -p "$cache/P1"
 work=$(mktemp -d "$cache/P1/run.XXXXXXXX")
 trap 'chmod -R u+w "$work" || true; rm -rf "$work"' EXIT

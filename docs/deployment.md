@@ -115,12 +115,13 @@ Accounts. That includes the unattended merges `ticket-afk.sh` makes. A push to
    identity. It passes just the deployed revision to the next runner.
 3. On a fresh runner outside the production environment, `build` compares the
    revisions with [`shipped-changes.sh`](../deploy/shipped-changes.sh).
-   If the server, Blood worker, website, Go modules, Caddyfile, Caddy pin, units and user
+   If the server, its SQLite library, Blood worker, website, Go modules, Caddyfile, Caddy pin, units and user
    and directory declarations are unchanged, the run ends before any backup
    or restart. A comparison error fails the run. An unknown hand-installed
    release still triggers a build.
-4. The same build runner compiles the Linux Go executable and the pinned
-   Blood worker, tests their agreement, installs web dependencies and builds
+4. The same build runner compiles the Linux Go executable on the
+   [Blood SQLite library](blood-sqlite-release.md) and the pinned
+   Blood worker, tests the worker's agreement with Go, installs web dependencies and builds
    the website. It uploads only the application and its revision.
 5. On another fresh runner, `deploy` verifies the artifact, assembles the
    release and connects to the host. Both SSH jobs enter the `production`
@@ -190,8 +191,9 @@ checks the build's artifact ID and SHA-256 against the
 [GitHub artifact record](https://docs.github.com/en/rest/actions/artifacts#get-an-artifact)
 and the downloaded bytes. The repository, branch, workflow run, attempt
 (in the artifact name) and commit must match. Only regular application files
-under `web/dist/`, the executables `bin/flip` and `bin/flip-score`, and
-`bin/flip-score.NOTICES` enter the release from the artifact. These checks bind the bytes to this run. Continue reviewing changes
+under `web/dist/`, the executables `bin/flip` and `bin/flip-score`,
+`bin/flip-score.NOTICES`, `lib/libbsqlite_v1.so`, `lib/NOTICES` and `BUILD` enter the
+release from the artifact. These checks bind the bytes to this run. Continue reviewing changes
 to build dependencies and to `main`, which controls the code that runs on the host.
 
 Before merging the release workflow change, complete these steps in order.
@@ -229,7 +231,8 @@ runner with dependency installation. For a release already installed, use
 ### Host installation
 
 `/opt/flip` links to `/opt/flip-releases/COMMIT/`, containing `bin/flip`,
-`bin/flip-score`, `bin/flip-score.NOTICES`, `web/dist` and `deploy/`. Deployment validates Caddy and the units, takes an
+`bin/flip-score`, `bin/flip-score.NOTICES`, `lib/` with the SQLite library, `web/dist`,
+`BUILD` and `deploy/`. Deployment validates Caddy and the units, takes an
 off-host backup and switches releases. It then installs the release's
 `sysusers.d` and `tmpfiles.d` declarations into `/etc` and applies them, which
 creates the market user and corrects its directories' modes and owners; both
@@ -669,13 +672,13 @@ before starting Caddy.
    The production host needs neither compiler.
 
    ```sh
-   CGO_ENABLED=0 go build -trimpath -o bin/flip ./cmd/flip
+   deploy/build-flip.sh .
    deploy/build-scorer.sh bin/flip-score
    (cd web && npm ci && npm run build)
    ```
 
-   Copy `bin/flip`, `bin/flip-score`, `bin/flip-score.NOTICES`, `web/dist` and
-   `deploy/` into `/opt/flip-releases/COMMIT/`, preserving paths and executable
+   Copy `bin/flip`, `bin/flip-score`, `bin/flip-score.NOTICES`, `lib/`, `BUILD`,
+   `web/dist` and `deploy/` into `/opt/flip-releases/COMMIT/`, preserving paths and executable
    modes, then `ln -s /opt/flip-releases/COMMIT /opt/flip`.
    Subsequent releases use [pushed deploys](#pushed-deploys).
 

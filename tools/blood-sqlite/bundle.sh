@@ -1,12 +1,13 @@
 #!/usr/bin/env bash
 # Builds two releases of one source tree, for the platform it runs on:
 #   OUTPUT_DIR/candidate/release.tar.gz    flip on the Blood SQLite library
-#   OUTPUT_DIR/fallback/release.tar.gz     flip as release.yml builds it
+#   OUTPUT_DIR/fallback/release.tar.gz     flip on the Go SQLite driver
 # Both have the layout that deploy/deploy-release.sh installs, and the same
 # flip-score, website and units. RELEASE_ID beside each names its content. How to
 # install one and get back is in docs/blood-sqlite-release.md. Nothing here
 # publishes or deploys.
 #   bash tools/blood-sqlite/bundle.sh OUTPUT_DIR
+#   bash tools/blood-sqlite/bundle.sh fallback OUTPUT_DIR   # skip Blood SQLite
 # or one step at a time, on machines that share the paths of OUTPUT_DIR and of
 # the checkout (checks/P1.sh does this where Go cannot run on the target):
 #   blood  the library and flip-score. Needs what build.sh --library needs.
@@ -14,10 +15,16 @@
 #   web    the website, with npm. WEB_DIST names a finished web/dist instead.
 #   pack   the archives. Needs Python 3, and Git unless SOURCE_COMMIT is set.
 set -euo pipefail
-usage() { echo 'usage: bundle.sh [blood|go|web|pack] OUTPUT_DIR' >&2; exit 2; }
+usage() { echo 'usage: bundle.sh [fallback|blood|go|web|pack] OUTPUT_DIR' >&2; exit 2; }
 steps=(blood go web pack)
+build_candidate=true
 if [[ $# -eq 2 ]]; then
-    case $1 in blood | go | web | pack) steps=("$1"); shift ;; *) usage ;; esac
+    case $1 in
+        fallback) build_candidate=false ;;
+        blood | go | web | pack) steps=("$1") ;;
+        *) usage ;;
+    esac
+    shift
 fi
 [[ $# -eq 1 && -n "$1" ]] || usage
 root=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd -P)
@@ -52,7 +59,9 @@ build_scorer() (
 step_blood() {
     rm -rf "$stage/blood" "$stage/scorer"
     mkdir -p "$stage/scorer"
-    bash "$root/tools/blood-sqlite/build.sh" --library "$stage/blood"
+    if $build_candidate; then
+        bash "$root/tools/blood-sqlite/build.sh" --library "$stage/blood"
+    fi
     build_scorer
     clang --version | sed -n 1p > "$stage/scorer/clang"
 }
@@ -90,14 +99,15 @@ step_go() {
         go build -trimpath -o "$stage/go/fallback/flip" ./cmd/flip
         go_notices > "$stage/go/fallback/flip.NOTICES"
     )
+    go env GOOS GOARCH | paste -sd- - > "$stage/go/platform"
+    go env GOVERSION > "$stage/go/version"
+    $build_candidate || return 0
     bash "$root/tools/blood-sqlite/build.sh" --flip "$stage/blood"
     cp "$stage/blood/bin/flip" "$stage/go/candidate/"
     (
         source "$stage/blood/go.env"
         go_notices -tags bloodsqlite > "$stage/go/candidate/flip.NOTICES"
     )
-    go env GOOS GOARCH | paste -sd- - > "$stage/go/platform"
-    go env GOVERSION > "$stage/go/version"
     "${CC:-cc}" --version | sed -n 1p > "$stage/go/candidate/cc"
 }
 
@@ -128,6 +138,7 @@ step_pack() {
     local revision kind tree name
     revision=$(commit)
     for kind in candidate fallback; do
+        if [[ $kind == candidate ]] && ! $build_candidate; then continue; fi
         tree=$work/$kind
         mkdir -p "$tree/bin" "$tree/web" "$tree/deploy"
         cp "$stage/go/$kind/flip" "$stage/go/$kind/flip.NOTICES" "$stage/scorer/flip-score" "$stage/scorer/flip-score.NOTICES" "$tree/bin/"

@@ -31,6 +31,7 @@ class Handoff(unittest.TestCase):
     def setUp(self):
         self.required = [("COMMIT", COMMIT + "\n"), ("bin/flip", "binary"),
                          ("bin/flip-score", "worker"), ("bin/flip-score.NOTICES", "licenses"),
+                         ("BUILD", "sqlite blood\n"), ("lib/libbsqlite_v1.so", "library"), ("lib/NOTICES", "licenses"),
                          ("web/dist/index.html", "website")]
         self.files = [*self.required, ("web/dist/assets/main.js", "script")]
 
@@ -71,7 +72,7 @@ esac
             with tarfile.open(output) as release:
                 for name in ("bin/flip", "bin/flip-score"):
                     self.assertEqual(release.getmember(name).mode, 0o755)
-                for name in ("bin/flip-score.NOTICES", "web/dist/assets/main.js"):
+                for name in ("bin/flip-score.NOTICES", "lib/libbsqlite_v1.so", "web/dist/assets/main.js"):
                     self.assertEqual(release.getmember(name).mode, 0o644)
                 self.assertNotIn("COMMIT", release.getnames())
                 for name, value in self.files[1:]:
@@ -109,7 +110,7 @@ esac
     def test_no_installer_files_or_unsafe_members(self):
         link = zipfile.ZipInfo("web/dist/link")
         link.external_attr = stat.S_IFLNK << 16
-        for name in ["deploy/deploy-release.sh", "deploy/systemd/flip-web.service", "bin/other",
+        for name in ["deploy/deploy-release.sh", "deploy/systemd/flip-web.service", "bin/other", "lib/other.so",
                      "/home/runner/file", "web/dist/../../deploy/Caddyfile", link]:
             with self.subTest(name=name):
                 self.run_release(entries=[*self.files, (name, "unexpected")])

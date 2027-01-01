@@ -1,38 +1,13 @@
 # Releases with the Blood SQLite driver
 
-Production runs flip with the Go SQLite driver. The candidate described here runs
-the same source on the Blood SQLite library, for `journal.db` and `market.db`. It
-is not selected anywhere: merging, `release.yml` and the deploy workflow keep
-building the Go flip. Reasons are in
-[DECISIONS.md](research/blood-sqlite/DECISIONS.md), mostly under P1 and END.
+Production runs flip on the Blood SQLite library, for `journal.db` and `market.db`.
+[`deploy/build-flip.sh`](../deploy/build-flip.sh) builds it, `release.yml` ships that
+build and PR CI runs e2e on it. Without the build tag `bloodsqlite` the same source
+uses the Go driver, modernc.org/sqlite. The Go unit tests use that one, and so does the
+release to [roll back](#roll-back) to. Reasons are in
+[DECISIONS.md](research/blood-sqlite/DECISIONS.md).
 
-**Do not activate it yet.** All of these come first, on a **native Linux amd64** host
-and with the commit to be installed ([how](#collect-the-evidence)):
-
-- [ ] The performance comparison passes on that host while it is idle:
-  `bash tools/blood-sqlite/checks/V4.sh`. So far it has [run on macOS arm64
-  only](../tools/blood-sqlite/perf/README.md#releases). The speed and memory of the
-  candidate on Linux amd64 are unmeasured, and timings under emulation do not count.
-- [ ] The packaged rehearsal passes: `bash tools/blood-sqlite/checks/P2.sh`. On a Mac it
-  runs the whole e2e module on macOS archives, but on the Linux archives only the
-  journeys of [Rehearse](#rehearse), under emulation.
-- [ ] The correctness checks pass. On Linux amd64 only P1 and those journeys have run on
-  the finished candidate, under emulation and without Go's garbage collector. The
-  [workflow](../.github/workflows/blood-sqlite.yml) for the others has never run.
-
-A crash of the candidate in P1 on emulated Linux amd64 on Dec 31, 2026 is explained and no
-longer on this list. The emulator in Docker's machine, QEMU 7.0.0, crashed. It did the same
-with the Go flip, and QEMU 7.2 did not in 4,200 runs. P1 and P2 now use the latter.
-[DECISIONS.md](research/blood-sqlite/DECISIONS.md#end--final-audit) has the numbers and says
-how to read another crash. None of this replaces the native runs above.
-
-## What merging does
-
-Merging deploys the Go flip, not the candidate, but it is not a no-op. `cmd` and
-`internal` open databases through `internal/sqlitedriver`, and the Go flip gets the
-fixes of A2: a failed or cancelled `BEGIN IMMEDIATE` no longer returns a connection
-that holds the write lock to the pool, and an upgrade checks that foreign keys are
-off. The schema stays at version 59, so the release before it can still be restored.
+`candidate` below is a release on Blood, `fallback` the same commit on the Go driver.
 
 ## Build
 
@@ -47,19 +22,20 @@ releases of the checkout:
 | | `candidate/` | `fallback/` |
 | --- | --- | --- |
 | SQLite | `lib/libbsqlite_v1.so`, in Blood | modernc.org/sqlite, inside flip |
-| `bin/flip` | needs that library and glibc | static, built as `release.yml` does |
+| `bin/flip` | needs that library and glibc | static |
 | `flip-score`, `web/dist`, `deploy/` | the same | the same |
 | Notices | `bin/*.NOTICES`, `lib/NOTICES` | `bin/*.NOTICES` |
 
 Each directory has `release.tar.gz` and `RELEASE_ID`. In the archive, `BUILD` names
 the driver, the commit and the compilers, and `SHA256SUMS` lists every file. The
 same sources and compilers give the same bytes anywhere. Other compiler versions
-do not, so install the archives that were tested. Unlike today's release, neither
+do not, so install the archives that were tested. Neither
 flip carries the VCS stamp, so `flip compare` reports `(devel)`. `COMMIT` has the revision.
 
 The [Blood SQLite candidate](../.github/workflows/blood-sqlite.yml) workflow builds
 both twice, checks them and keeps them for seven days as `blood-sqlite-releases`.
-It has no secrets and cannot deploy. `bash tools/blood-sqlite/checks/P1.sh` does the
+It has no secrets and cannot deploy. It runs on pull requests that touch the driver,
+and can be dispatched. `bash tools/blood-sqlite/checks/P1.sh` does the
 same locally, on a Mac through Docker.
 
 ## Rehearse
@@ -79,7 +55,8 @@ and compilers give the same `RELEASE_ID`, which `releases.txt` beside the logs i
 
 ## Collect the evidence
 
-Use a clean checkout of the commit to install. Archives of an uncommitted tree say
+This is for a change to the driver, the library or its compiler. Use a clean checkout
+of the commit to install. Archives of an uncommitted tree say
 `-dirty` in `COMMIT` and have another `RELEASE_ID`.
 
 1. On an Apple silicon Mac with Docker, idle and on mains power, run every distinct
@@ -108,22 +85,46 @@ Use a clean checkout of the commit to install. Archives of an uncommitted tree s
    the archives to install, and `.scratch/blood-sqlite/END/evidence.md`, which has their
    names and checksums. END fails if the archives or the rehearsal are of another commit.
    The file always says that it is not enough to activate, since the results of step 3
-   are committed after it. Judge by the list at the top of this page.
+   are committed after it.
 
-What is known so far:
+What is known. The Linux results are of commit `3b8c315f` on native Ubuntu 24.04:
 
 | Question | Check | macOS arm64 | Linux amd64 |
 | --- | --- | --- | --- |
-| Both drivers give the same results, errors and files | V1, V3 | passed | not run |
-| Crashes, lost power, disk faults, contention | V2 | passed | not run |
-| Both suites from a clean checkout, every statement suits Blood | END | passed | not run |
-| Two builds give the same bytes, the driver works, `deploy-release.sh` installs and goes back | P1 | passed | passed, emulated, before the change of emulator |
-| Web, scorer and commands on the packed releases, taking over from each other, missing library, killed upgrade | P2 | passed | passed, emulated, before the change of emulator |
-| All of e2e on each release | P2 | passed, 885 tests and subtests | not run |
-| p95, p99 and peak memory at most 1.10, throughput at least 0.95 of the Go flip | V4 | passed, closest 1.093 of 0.95 | **not measured** |
-| The candidate on the production host | [Activate](#activate) | - | not run |
+| Both drivers give the same results, errors and files | V1, V3 | passed | passed |
+| Crashes, lost power, disk faults, contention | V2 | passed | passed |
+| Both suites from a clean checkout, every statement suits Blood | END | passed | passed, `--host` |
+| Two builds give the same bytes, the driver works, `deploy-release.sh` installs and goes back | P1 | passed | passed |
+| Web, scorer and commands on the packed releases, taking over from each other, missing library, killed upgrade | P2 | passed | passed |
+| All of e2e on each release | P2 | passed, 885 tests and subtests | passed, 885 |
+| p95, p99 and peak memory at most 1.10, throughput at least 0.95 of the Go flip | V4 | passed, closest 1.093 of 0.95 | **no verdict**, see below |
+| On the production host | [Activate](#activate) | - | passed, see below |
+
+G2 and A3, which end in benchmarks, have not run on Linux.
+
+**V4 on the production host**, Jan 1, 2027, with its services running. It was stopped after
+one of nine rounds, because it slowed the live scorer from about 12 to 35 seconds a
+cycle. In that round `rollup` p95 (1.15) and p99 (1.11) and `web` peak memory (1.13) were over
+their limits, and no other valid metric was. Repeated alone, their medians
+were within them:
+
+| Workload | Pairs | p95 | p99 | Requests/s | Peak RSS |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| rollup | 5 | 0.781 | 0.870 | 1.291 | 0.977 |
+| web | 3 | 0.707 | 0.646 | 1.342 | 1.078 |
+
+On Linux, V4's peak memory is wrong for a workload that needs less than `compare`
+itself: a child process starts with the peak of its parent. Equal peaks of both engines
+(200,496 KB here) are that. The repeated pairs were started from a shell instead.
+
+**Under load there**, 25 Test Accounts for 12 minutes with a backup meanwhile: 7,268
+requests, none failed, p95 from 32 to 104 ms, journal integrity ok. `flip web` and the
+scorer together peaked at 389 MiB while the Accounts signed in and then held 178 MiB.
 
 ## Activate
+
+Merging to `main` [deploys](deployment.md#pushed-deploys) a release on Blood. These
+steps install archives of `bundle.sh` by hand, which a rollback needs.
 
 Both releases must come from one commit whose journal schema is the one in
 production or newer. The deploy script installs them as they are. Before anything
@@ -138,7 +139,7 @@ done
 ```
 
 1. Pause the Deploy workflow in Actions. Otherwise the next merge to `main`
-   installs the Go flip again.
+   replaces what you install.
 2. Install `fallback` first, then `candidate`, each with the commands below. The
    fallback makes any schema upgrade and becomes the predecessor. The script can
    then take the candidate back by itself, and both keep reading the journal.
@@ -170,8 +171,7 @@ done
    ```
 
 `GOMEMLIMIT` does not see the memory of the library. Watch the resident memory of
-both services against the [host's limits](deployment.md#memory). On macOS arm64 the web
-server of the candidate peaked at 0.87 of the Go flip's memory in V4.
+both services against the [host's limits](deployment.md#memory).
 
 Go back if a service keeps restarting or health fails. Look into every line that this
 finds. `bloodsqlite:` means that the driver refused a call, `blood sqlite:` that the
@@ -187,19 +187,42 @@ journalctl -u flip-web -u flip-scorer -u flip-collect -u flip-backup --since -1h
 Both drivers use the same files, schema and WAL. Nothing is converted, and writes
 that the candidate made stay. Never copy `journal.db` without its `-wal` file.
 
-**Usually** install `fallback` again with the commands of step 2. The archive on
-the build machine is enough. Resuming the Deploy workflow and dispatching it does
-the same with the Go flip of `main`, if its schema is not older.
+**A bad release, with a sound driver**, needs no change of driver. See
+[failed deploys](deployment-recovery.md#failed-deploys).
 
-**If the candidate cannot back up or start**, the script refuses, because it takes a
-backup first. Run this as root in Bash on the host. It uses the retained
-predecessor and stops if that is not a Go release.
+**To go back to the Go driver**, first pause the Deploy workflow, since every merge
+installs Blood again. Build and download the Go release from `main` **before
+reverting** the pull request that made `release.yml` call `build-flip.sh`. The
+revert removes the `fallback` job that builds and smoke-tests the Go archive.
+This job runs independently of P1. Run these commands from the repository root.
+
+```sh
+gh workflow run blood-sqlite.yml --ref main
+gh run list --workflow blood-sqlite.yml --branch main --limit 1   # wait for the fallback job
+gh run download RUN_ID --name go-sqlite-rollback --dir fallback
+```
+
+Check that the Go release's schema is at least as new as the journal's, then
+install `fallback` with the commands in step 2 above. To stay on Go, merge the
+revert before resuming Deploy.
+
+**If the installed release cannot back up or start**, the script refuses, because it
+takes a backup first. Copy that `fallback/release.tar.gz` to the host and unpack it as
+root, with `ID` from its `RELEASE_ID`:
+
+```sh
+mkdir /opt/flip-releases/ID
+tar -xzf release.tar.gz -C /opt/flip-releases/ID --no-same-owner
+chmod -R u=rwX,go=rX /opt/flip-releases/ID
+```
+
+Then run this as root in Bash. It stops if that is not a Go release.
 
 <!-- checks/p1/deploy.sh runs this block. -->
 ```bash
 (
 set -e
-fallback=/opt/flip-releases/$(cat /opt/flip/.previous-release)
+fallback=/opt/flip-releases/ID
 grep -qx 'sqlite modernc' "$fallback/BUILD"
 systemctl stop flip-collect.timer flip-backup.timer
 systemctl stop flip-web.service flip-scorer.service flip-collect.service flip-backup.service
@@ -218,7 +241,7 @@ is one transaction, so the journal has the old version or the new one, and the n
 start finishes it. `journal.db.vOLD-pre-vNEW-*` beside it is a complete backup of the
 old version. Do not delete `journal.db-wal`, which can hold the whole upgrade.
 
-If the predecessor is a release from before these bundles, use the
+To return to a release that has no `BUILD` file, use the
 [manual release rollback](deployment-recovery.md#manual-release-rollback), and
 stop `flip-scorer.service` before it and start it after. If the journal is
 damaged, [restore a backup](account-deletion.md#restoring-a-journal-backup). Either

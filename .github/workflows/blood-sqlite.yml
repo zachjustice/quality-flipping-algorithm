@@ -1,9 +1,9 @@
 name: Blood SQLite candidate
 
-# Builds and tests flip on the Blood SQLite library (docs/blood-sqlite-release.md).
-# Apart from PR CI, so that the candidate can neither block nor enter a deploy:
-# deploy.yml calls pr-ci.yml and release.yml only, and assemble-release.py takes
-# artifacts of its own run only. No secrets.
+# Tests the Blood SQLite driver against the Go one (docs/blood-sqlite-release.md)
+# and packs a release of each. Dispatch it on main for a Go release to roll back to.
+# No secrets, and deploy.yml does not wait for it: PR CI runs e2e on the build that
+# release.yml ships.
 on:
   pull_request:
     types: [opened, synchronize, reopened, ready_for_review]
@@ -15,6 +15,7 @@ on:
       - 'internal/journal/**'
       - 'internal/store/**'
       - 'internal/bloodscore/worker/**'
+      - 'deploy/build-flip.sh'
       - 'deploy/deploy-release.sh'
       - 'docs/blood-sqlite-release.md'
       - 'go.mod'
@@ -41,7 +42,7 @@ jobs:
       matrix:
         # The production system. Keep it equal to release.yml's build job.
         os: [ubuntu-24.04]
-        check: [P1, A1, A2, A4, S2, F2, F3, F4, F5, F6, F7, F8, G1, V1, V2, V3, END]
+        check: [fallback, P1, A1, A2, A4, S2, F2, F3, F4, F5, F6, F7, F8, G1, V1, V2, V3, END]
         include:
           - { os: macos-15, check: A1 }
           - { os: macos-15, check: G1 }
@@ -64,7 +65,7 @@ jobs:
             e2e/go.sum
 
       - name: Set up Node
-        if: matrix.check == 'P1'
+        if: matrix.check == 'P1' || matrix.check == 'fallback'
         uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
         with:
           node-version: '22'
@@ -95,6 +96,15 @@ jobs:
           # END has no releases to audit here. It still runs both suites.
           ARGUMENT: ${{ matrix.check == 'END' && '--host' || '' }}
         run: bash -euo pipefail "tools/blood-sqlite/checks/$CHECK.sh" ${ARGUMENT:+"$ARGUMENT"}
+
+      - name: Keep the Go rollback release
+        if: matrix.check == 'fallback'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: go-sqlite-rollback
+          path: .scratch/blood-sqlite/rollback/fallback/
+          if-no-files-found: error
+          retention-days: 7
 
       - name: Keep the releases
         if: matrix.check == 'P1'
