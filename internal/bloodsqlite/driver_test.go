@@ -949,6 +949,7 @@ func TestStatementsAfterALostStatementTransaction(t *testing.T) {
 	for _, tc := range []struct{ begin, rollback string }{
 		{"BEGIN IMMEDIATE", "ROLLBACK"},
 		{"begin", "ROLLBACK"},
+		{"begin", "ROLLBACK /* cleanup"},
 		{"SAVEPOINT s", "ROLLBACK"},
 		{"/* why */ BEGIN", "ROLLBACK /* cleanup */"},
 		{"-- why\n BEGIN", "-- cleanup\nrollback/**/transaction; -- done"},
@@ -981,7 +982,7 @@ func TestStatementsAfterALostStatementTransaction(t *testing.T) {
 
 				for _, query := range []string{
 					"INSERT INTO t VALUES(3)", "ROLLBACK TO s", "SAVEPOINT s", "COMMIT", "END",
-					"/* ROLLBACK */ INSERT INTO t VALUES(3)", "ROLL/**/BACK",
+					"/* ROLLBACK */ INSERT INTO t VALUES(3)", "ROLL/**/BACK", "ROLLBACK /*",
 					"ROLLBACK; INSERT INTO t VALUES(3)", "ROLLBACK /* cleanup */ TO s /* end */",
 				} {
 					wantCode(t, name+": "+query, run(c, prepared, query), abortRollback)

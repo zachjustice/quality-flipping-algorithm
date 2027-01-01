@@ -203,7 +203,9 @@ func (c *conn) ready() error {
 }
 
 var (
-	sqlComment = regexp.MustCompile(`--[^\n\x00]*|/\*[^\x00]*?\*/`)
+	// SQLite ends a block comment at the first */ or EOF, but a bare /*
+	// at EOF is two operators.
+	sqlComment = regexp.MustCompile(`--[^\n\x00]*|/\*([^\x00]*?\*/|[^\x00]+$)`)
 	rollback   = regexp.MustCompile(`(?i)^\s*ROLLBACK(\s+TRANSACTION)?\s*;?\s*$`)
 )
 
