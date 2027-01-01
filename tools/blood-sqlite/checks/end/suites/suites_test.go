@@ -25,6 +25,7 @@ var optIn = map[string]bool{
 	"internal/bloodscore TestBloodGenerationMatchesGo":      true,
 	"internal/bloodscore TestBloodLargeSparseMarket":        true,
 	"internal/bloodscore TestBloodMatchesHostAtQuantileTie": true,
+	"internal/bloodscore TestBloodRepeatedItemResults":      true,
 	"internal/experiment/markout TestChargeCalibration":     true,
 	"internal/experiment/markout TestMarkoutCharge":         true,
 	"internal/experiment/markout TestMarkoutSensitivity":    true,
