@@ -112,6 +112,9 @@ func TestEvaluate(t *testing.T) {
 			return slices.DeleteFunc(runs, func(r Run) bool { return r.Workload == "journal" })
 		}, inconclusive, "journal: 0 complete pairs"},
 		{"workload of another suite", 5, blood("scan", func(r *Run) { r.Workload = "stream" }, 1), inconclusive, "unknown workload"},
+		{"missing pair above minimum", 9, func(runs []Run) []Run {
+			return slices.DeleteFunc(runs, func(r Run) bool { return r.Workload == "journal" && r.Round == 3 })
+		}, inconclusive, "journal round 3"},
 		{"half a pair", 5, func(runs []Run) []Run { return runs[:len(runs)-1] }, inconclusive, "half of the pair"},
 		{"too few requests", 5, blood("scan", func(r *Run) { r.LatencyNS = r.LatencyNS[:999] }, 1), inconclusive, "999 requests"},
 		{"unmeasured request", 5, blood("scan", func(r *Run) { r.LatencyNS[3] = 0 }, 1), inconclusive, "measurement is missing"},
@@ -141,7 +144,7 @@ func TestEvaluate(t *testing.T) {
 			if c.edit != nil {
 				runs = c.edit(runs)
 			}
-			r := evaluate(runs, perf.Suites["driver"])
+			r := evaluate(runs, perf.Suites["driver"], c.pairs)
 			reasons := strings.Join(r.Reasons, "\n")
 			if r.Verdict != c.want || !strings.Contains(reasons, c.reason) || (reasons == "") != (c.want == pass) {
 				t.Fatalf("%s, want %s about %q\n%s", r.Verdict, c.want, c.reason, reasons)

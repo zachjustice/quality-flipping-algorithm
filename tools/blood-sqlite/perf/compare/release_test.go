@@ -36,7 +36,7 @@ func TestReleaseRules(t *testing.T) {
 			if c.edit != nil {
 				runs = c.edit(runs)
 			}
-			r := evaluate(runs, perf.Suites["release"])
+			r := evaluate(runs, perf.Suites["release"], 5)
 			reasons := strings.Join(r.Reasons, "\n")
 			if r.Verdict != c.want || !strings.Contains(reasons, c.reason) || (reasons == "") != (c.want == pass) {
 				t.Fatalf("%s, want %s about %q\n%s", r.Verdict, c.want, c.reason, reasons)

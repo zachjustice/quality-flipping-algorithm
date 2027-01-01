@@ -128,7 +128,7 @@ func spread(values []float64) float64 {
 
 // evaluate decides on complete data only. A regression counts even if another
 // workload is inconclusive.
-func evaluate(runs []Run, workloads []string) report {
+func evaluate(runs []Run, workloads []string, rounds int) report {
 	var failed, unresolved []string
 	var out report
 	pids := map[int]string{}
@@ -159,7 +159,11 @@ func evaluate(runs []Run, workloads []string) report {
 
 	for _, w := range workloads {
 		var reference, candidate []Run
-		for _, round := range slices.Sorted(maps.Keys(pairs[w])) {
+		for round := range rounds {
+			if pairs[w][round] == nil {
+				unresolved = append(unresolved, fmt.Sprintf("%s round %d: both measurements are missing", w, round))
+				continue
+			}
 			r, haveReference := pairs[w][round][perf.Reference]
 			c, haveCandidate := pairs[w][round][perf.Blood]
 			if !haveReference || !haveCandidate {

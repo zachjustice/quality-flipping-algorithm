@@ -596,6 +596,21 @@ func TestScripts(t *testing.T) {
 	}
 }
 
+func TestAbandonedPragmaLeavesForeignKeysEnabled(t *testing.T) {
+	db, _ := newDB(t)
+	db.SetMaxOpenConns(1)
+	c, err := db.Conn(bg)
+	must(t, err)
+	stmt, err := c.PrepareContext(bg, "PRAGMA foreign_keys=OFF")
+	must(t, err)
+	must(t, stmt.Close())
+	must(t, c.Close())
+
+	if value[int](t, db, "PRAGMA foreign_keys") != 1 {
+		t.Fatal("unexecuted statement disabled foreign keys for the next borrower")
+	}
+}
+
 // SQLite applies this while compiling, so it has to compile a kept statement
 // again for every later run, also when a request guards the settings.
 func TestKeptPragmaAppliesEveryTime(t *testing.T) {

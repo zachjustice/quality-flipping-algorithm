@@ -83,7 +83,7 @@ func (c config) run(stdout, stderr io.Writer) int {
 
 // judge evaluates runs and facts, and renders them.
 func (c config) judge(runs []Run, f *facts) (report, string) {
-	r := evaluate(runs, perf.Suites[c.suite])
+	r := evaluate(runs, perf.Suites[c.suite], c.rounds)
 	tables := r.table()
 	if f != nil {
 		if problems := f.problems(); len(problems) > 0 {

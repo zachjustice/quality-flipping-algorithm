@@ -119,8 +119,7 @@ func LibraryVersion() (revision uint32, sqlite string) {
 	return uint32(C.bsqlite_revision()), string(b[:min(int(C.bsqlite_sqlite_version(p, n)), len(b))])
 }
 
-// A request lets a context stop library calls. It is empty for a context that
-// never ends.
+// A request lets a context stop library calls and guards connection settings.
 type request struct {
 	id   C.uint64_t
 	stop func() bool
@@ -130,6 +129,10 @@ func startRequest(ctx context.Context) (request, error) {
 	if ctx.Done() == nil {
 		return request{}, nil
 	}
+	return guardedRequest(ctx)
+}
+
+func guardedRequest(ctx context.Context) (request, error) {
 	if err := ctx.Err(); err != nil {
 		return request{}, err
 	}
@@ -262,7 +265,9 @@ func (c *conn) script(ctx context.Context, text string) (result, error) {
 }
 
 func (c *conn) prepare(ctx context.Context, text string) (*stmt, error) {
-	q, err := startRequest(ctx)
+	// SQLite can apply PRAGMAs during compilation. Guard them until execution
+	// even if the caller cannot cancel.
+	q, err := guardedRequest(ctx)
 	if err != nil {
 		return nil, err
 	}
