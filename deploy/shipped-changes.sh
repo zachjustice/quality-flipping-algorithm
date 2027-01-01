@@ -14,7 +14,7 @@
 #
 # What ships is what release.yml puts in the release: the website, go modules,
 # Caddyfile, its pin, units and user and directory declarations, and the inputs
-# to the Go and Blood executables. Derive the Go package closure instead
+# to the Go and Blood executables and the Blood SQLite library. Derive the Go package closure instead
 # of treating all of internal/ and cmd/ as shipped:
 # research commands share that tree but are not present in bin/flip.
 set -Eeuo pipefail
@@ -38,14 +38,15 @@ work="$(cd "$work" && pwd -P)"
 trap 'git -C "$root" worktree remove --force "$work/deployed" >/dev/null 2>&1 || true; rm -rf "$work"' EXIT
 git -C "$root" worktree add --detach "$work/deployed" "$deployed" >/dev/null
 
-# Match the Linux binary release.yml builds at both ends of the comparison.
+# Match the Linux binary release.yml builds at both ends of the comparison, with
+# the tags of tools/blood-sqlite/build.sh.
 # HEAD supplies added inputs; the deployed checkout supplies deleted inputs,
 # including files that disappeared from an embed glob. A failed go list must
 # fail the workflow rather than silently turn an unknown graph into a skip.
 go_files_template='{{if not .Standard}}{{range .GoFiles}}{{printf "%s/%s\n" $.Dir .}}{{end}}{{range .CgoFiles}}{{printf "%s/%s\n" $.Dir .}}{{end}}{{range .CFiles}}{{printf "%s/%s\n" $.Dir .}}{{end}}{{range .CXXFiles}}{{printf "%s/%s\n" $.Dir .}}{{end}}{{range .MFiles}}{{printf "%s/%s\n" $.Dir .}}{{end}}{{range .HFiles}}{{printf "%s/%s\n" $.Dir .}}{{end}}{{range .FFiles}}{{printf "%s/%s\n" $.Dir .}}{{end}}{{range .SFiles}}{{printf "%s/%s\n" $.Dir .}}{{end}}{{range .SwigFiles}}{{printf "%s/%s\n" $.Dir .}}{{end}}{{range .SwigCXXFiles}}{{printf "%s/%s\n" $.Dir .}}{{end}}{{range .SysoFiles}}{{printf "%s/%s\n" $.Dir .}}{{end}}{{range .EmbedFiles}}{{printf "%s/%s\n" $.Dir .}}{{end}}{{end}}'
 list_build_inputs() (
   cd "$1"
-  GOOS=linux GOARCH=amd64 CGO_ENABLED=0 go list -deps -f "$go_files_template" ./cmd/flip
+  GOOS=linux GOARCH=amd64 CGO_ENABLED=1 go list -tags bloodsqlite,netgo,osusergo -deps -f "$go_files_template" ./cmd/flip
 )
 
 build_inputs=()
@@ -74,6 +75,9 @@ is_shipped_path() {
     internal/bloodscore/worker/*_tests.blood|internal/bloodscore/worker/*_spec.blood|internal/bloodscore/worker/tests.blood) return 1 ;;
     internal/bloodscore/worker/*.blood|internal/bloodscore/worker/package.lock|deploy/build-scorer.sh) return 0 ;;
     internal/bloodscore/worker/NOTICE|internal/bloodscore/worker/GO-LICENSE) return 0 ;;
+    third_party/bloody-sqlite/bench/*|third_party/bloody-sqlite/example/*|third_party/bloody-sqlite/tools/*) return 1 ;;
+    third_party/bloody-sqlite/*_tests.blood|third_party/bloody-sqlite/*.md) return 1 ;;
+    third_party/bloody-sqlite/*|deploy/build-flip.sh|tools/blood-sqlite/build.sh|tools/blood-sqlite/platform.sh) return 0 ;;
     web/tests/*|web/*.test.*|web/**/*.test.*) return 1 ;;
     # Markdown under web/public is copied to web/dist by Vite. Other Markdown
     # under web is documentation and does not reach the release.

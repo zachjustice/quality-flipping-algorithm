@@ -90,7 +90,7 @@ unset UNHEALTHY
 
 install_release candidate || failed 'the candidate was not installed before the manual rollback'
 sed -n '/^<!-- checks\/p1\/deploy.sh runs this block/,/^)$/p' "$root/docs/blood-sqlite-release.md" | sed '1,2d' |
-    sed -e "s|/opt/flip-releases|$host/releases|; s|/opt/flip|$host/flip|g; s|/etc/systemd/system|$host/units|" > "$work/manual.sh"
+    sed -e "s|/opt/flip-releases/ID|$host/releases/$(cat "$output/fallback/RELEASE_ID")|; s|/opt/flip|$host/flip|g; s|/etc/systemd/system|$host/units|" > "$work/manual.sh"
 grep -q "^ln -sfn .* $host/flip\$" "$work/manual.sh"
 : > "$CALLS"
 bash "$work/manual.sh" > "$work/log" 2>&1 || failed 'the manual rollback failed'
@@ -99,7 +99,7 @@ for unit in "$host"/flip/deploy/systemd/flip-*; do cmp "$unit" "$host/units/$(ba
 switched=$(cat "$output/fallback/RELEASE_ID")
 grep -q "^stop flip-web.service flip-scorer.service .* @$(cat "$output/candidate/RELEASE_ID")\$" "$CALLS"
 grep -q "^start flip-scorer.service flip-web.service @$switched\$" "$CALLS"
-# With a predecessor that is no Go release it must stop before it touches a service.
+# With a release that is no Go release it must stop before it touches a service.
 install_release candidate || failed 'the candidate was not installed after the manual rollback'
 echo 'sqlite blood' > "$host/releases/$switched/BUILD"
 : > "$CALLS"

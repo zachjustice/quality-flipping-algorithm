@@ -18,6 +18,8 @@ go test -parallel 4 ./... -count=1
   it. The browser journeys and `tools/qa` refuse anything else. The suite
   tests that binary, not your working tree, so rebuild it
   (`go build -o bin/flip ./cmd/flip` from the root) after every Go change.
+  That has the Go SQLite driver. CI tests the build production runs, which
+  `deploy/build-flip.sh .` makes.
 - To run the production market scorer, build it with
   `deploy/build-scorer.sh bin/flip-score` from the repo root and export
   `FLIP_BLOOD_SCORER=$PWD/../bin/flip-score` from `e2e/`. The CI CLI suite

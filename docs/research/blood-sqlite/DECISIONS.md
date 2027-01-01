@@ -1043,8 +1043,9 @@ Linux amd64 has not been run.
 
 `tools/blood-sqlite/bundle.sh OUT` packs the candidate and the Go fallback from one
 source tree, in the layout that `deploy/deploy-release.sh` installs today. That
-script, `release.yml`, `deploy.yml` and `assemble-release.py` are unchanged, and the
-gate fails if the deployment mentions the candidate. Activation and rollback are in
+script, `release.yml`, `deploy.yml` and `assemble-release.py` were unchanged, and the
+gate failed if the deployment mentioned the candidate, until the maintainer chose it for
+production on Jan 1, 2027. Since then `release.yml` ships `deploy/build-flip.sh`. Activation and rollback are in
 `docs/blood-sqlite-release.md`.
 
 **Names.** The deploy script takes a second release of the serving name for a retry

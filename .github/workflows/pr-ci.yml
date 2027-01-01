@@ -60,6 +60,10 @@ jobs:
               - '.github/actions/install-browser/**'
               # e2e runs the shipped Caddyfile in front of the compiled server.
               - 'deploy/**'
+              # The SQLite library of the flip that e2e runs.
+              - 'third_party/bloody-sqlite/**'
+              - 'tools/blood-sqlite/build.sh'
+              - 'tools/blood-sqlite/platform.sh'
               - 'go.mod'
               - 'go.sum'
               - '.github/workflows/release.yml'
@@ -302,8 +306,9 @@ jobs:
           seed: ${{ matrix.suite == 'journeys-phone' }}
           cold: ${{ github.event.inputs.cold_browser_setup == 'true' }}
 
+      # The build that release.yml ships, not the Go SQLite driver of go-tests.
       - name: Build QFA
-        run: go build -o bin/flip ./cmd/flip
+        run: deploy/build-flip.sh "$GITHUB_WORKSPACE"
 
       # Exercise the compiled scorer with the production worker. The other
       # suites retain the in-process Go path.

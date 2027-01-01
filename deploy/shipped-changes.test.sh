@@ -19,6 +19,8 @@ printf 'package main\n\nimport "example.test/flip/internal/x"\n\nfunc main() { _
 printf 'package x\n\nimport "embed"\n\n//go:embed assets/*.txt\nvar Assets embed.FS\n\nconst Value = 1\n' > internal/x/x.go
 printf 'package x\n\nconst Extra = 1\n' > internal/x/extra.go
 printf '//go:build ignore\n\npackage x\n' > internal/x/ignored.go
+printf '//go:build bloodsqlite\n\npackage x\n' > internal/x/blood.go
+printf '//go:build !bloodsqlite\n\npackage x\n' > internal/x/reference.go
 echo first > internal/x/assets/first.txt
 echo second > internal/x/assets/second.txt
 printf 'package x\n' > internal/x/x_test.go
@@ -75,6 +77,13 @@ check 'Blood worker manifest' deploy internal/bloodscore/worker/package.blood
 check 'Blood compiler pin or build flags' deploy deploy/build-scorer.sh
 check 'Blood worker notices' deploy internal/bloodscore/worker/NOTICE
 check 'Blood worker license' deploy internal/bloodscore/worker/GO-LICENSE
+check 'SQLite driver of the shipped build' deploy internal/x/blood.go
+check 'SQLite driver of other builds' skip internal/x/reference.go
+check 'SQLite library source' deploy third_party/bloody-sqlite/src/c/db_sqlite.c
+check 'SQLite library build' deploy tools/blood-sqlite/build.sh
+check 'SQLite library tests' skip third_party/bloody-sqlite/db_tests.blood
+check 'SQLite library benchmark' skip third_party/bloody-sqlite/bench/ours/main.blood
+check 'SQLite driver checks' skip tools/blood-sqlite/checks/P1.sh
 check 'Blood worker tests' skip internal/bloodscore/worker/score_tests.blood
 check 'unbuilt server source' skip internal/y/y.go
 check 'nested unbuilt package' skip internal/x/sub/sub.go
