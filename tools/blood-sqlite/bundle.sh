@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Builds two releases of one source tree, for the platform it runs on:
 #   OUTPUT_DIR/candidate/release.tar.gz    flip on the Blood SQLite library
-#   OUTPUT_DIR/fallback/release.tar.gz     flip as release.yml builds it
+#   OUTPUT_DIR/fallback/release.tar.gz     flip on the Go SQLite driver
 # Both have the layout that deploy/deploy-release.sh installs, and the same
 # flip-score, website and units. RELEASE_ID beside each names its content. How to
 # install one and get back is in docs/blood-sqlite-release.md. Nothing here

@@ -47,7 +47,8 @@ pattern.
 
 Both files are opened with the driver `internal/sqlitedriver` names. It is
 modernc.org/sqlite, or `internal/bloodsqlite` in a build with the tag
-`bloodsqlite`, which production does not use. A build links only one of them.
+`bloodsqlite`, which [production uses](blood-sqlite-release.md). A build links only one
+of them.
 
 In production the boundary is also a Unix one
 ([ADR 0021](adr/0021-score-the-market-outside-flip-web.md)): `flip scorer` and

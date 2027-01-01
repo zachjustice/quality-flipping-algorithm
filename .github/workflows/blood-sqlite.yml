@@ -1,9 +1,9 @@
 name: Blood SQLite candidate
 
-# Builds and tests flip on the Blood SQLite library (docs/blood-sqlite-release.md).
-# Apart from PR CI, so that the candidate can neither block nor enter a deploy:
-# deploy.yml calls pr-ci.yml and release.yml only, and assemble-release.py takes
-# artifacts of its own run only. No secrets.
+# Tests the Blood SQLite driver against the Go one (docs/blood-sqlite-release.md)
+# and packs a release of each. Dispatch it on main for a Go release to roll back to.
+# No secrets, and deploy.yml does not wait for it: PR CI runs e2e on the build that
+# release.yml ships.
 on:
   pull_request:
     types: [opened, synchronize, reopened, ready_for_review]
@@ -15,6 +15,7 @@ on:
       - 'internal/journal/**'
       - 'internal/store/**'
       - 'internal/bloodscore/worker/**'
+      - 'deploy/build-flip.sh'
       - 'deploy/deploy-release.sh'
       - 'docs/blood-sqlite-release.md'
       - 'go.mod'

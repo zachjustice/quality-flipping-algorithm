@@ -116,11 +116,7 @@ jobs:
 
       - name: Build QFA for the host
         if: steps.plan.outputs.skip == 'false'
-        env:
-          GOOS: linux
-          GOARCH: amd64
-          CGO_ENABLED: '0'
-        run: go build -trimpath -o "$RUNNER_TEMP/release/bin/flip" ./cmd/flip
+        run: deploy/build-flip.sh "$RUNNER_TEMP/release"
 
       - name: Build and test the Blood market scorer
         if: steps.plan.outputs.skip == 'false'

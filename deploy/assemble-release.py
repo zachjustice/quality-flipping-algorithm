@@ -13,7 +13,8 @@ import zipfile
 
 MAX_BYTES = 256 * 1024 * 1024
 EXECUTABLES = {"bin/flip", "bin/flip-score"}
-REQUIRED = EXECUTABLES | {"COMMIT", "bin/flip-score.NOTICES", "web/dist/index.html"}
+REQUIRED = EXECUTABLES | {"BUILD", "COMMIT", "bin/flip-score.NOTICES", "lib/libbsqlite_v1.so", "lib/NOTICES",
+                          "web/dist/index.html"}
 
 
 def require(condition, message):
