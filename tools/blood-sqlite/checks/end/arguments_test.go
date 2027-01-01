@@ -238,8 +238,11 @@ const identifier = `[A-Za-z_\x80-\x{10ffff}]` + idChar + `*`
 const bindPrefixes = ":@$#"
 const placeholder = "[" + bindPrefixes + "]" + idChar + `+`
 
+// SQLite also ends a block comment at EOF if at least one byte follows /*.
+const comment = `--[^\n\x00]*|/\*([^\x00]*?\*/|[^\x00]+$)`
+
 // Match quoted text, comments and parameters before individual non-space characters.
-var lexeme = regexp.MustCompile("(?s)'[^']*'|\"[^\"]*\"|`[^`]*`|\\[[^]]*\\]|--[^\n]*|/\\*.*?\\*/|\\?[0-9]*|" + placeholder + "|" + identifier + "|\\S")
+var lexeme = regexp.MustCompile("(?s)'[^']*'|\"[^\"]*\"|`[^`]*`|\\[[^]]*\\]|" + comment + "|\\?[0-9]*|" + placeholder + "|" + identifier + "|\\S")
 
 // parameters returns SQLite's highest parameter number, the statement count,
 // and whether any parameter is named.

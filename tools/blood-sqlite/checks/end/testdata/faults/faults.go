@@ -20,6 +20,8 @@ func Run(ctx context.Context, db *sql.DB, table, condition string, now time.Time
 	db.Exec(fmt.Sprintf("DELETE FROM %s WHERE a LIKE '%%?' AND b = ?", table), 1)
 	db.Query("SELECT ';:name'; -- done")
 	db.Query("SELECT ? AS col$name", 1)
+	db.Query("SELECT ? /* :x", 1)
+	db.Query("SELECT 1; /* cleanup")
 
 	db.QueryRow("SELECT ?1, :é", 1)                          // want named placeholder
 	db.Query("SELECT 1; SELECT 2")                           // want query of a script
