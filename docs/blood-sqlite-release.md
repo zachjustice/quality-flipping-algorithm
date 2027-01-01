@@ -191,17 +191,20 @@ that the candidate made stay. Never copy `journal.db` without its `-wal` file.
 [failed deploys](deployment-recovery.md#failed-deploys).
 
 **To go back to the Go driver**, first pause the Deploy workflow, since every merge
-installs Blood again. To stay on it, revert the pull request that made `release.yml`
-call `build-flip.sh`. Then build the Go release of `main`, whose schema is not older than the
-journal's. The independent `fallback` job builds and smoke-tests the Go archive even
-if P1 fails. From the repository root, download it and install `fallback` with the
-commands of step 2 above.
+installs Blood again. Build and download the Go release from `main` **before
+reverting** the pull request that made `release.yml` call `build-flip.sh`. The
+revert removes the `fallback` job that builds and smoke-tests the Go archive.
+This job runs independently of P1. Run these commands from the repository root.
 
 ```sh
 gh workflow run blood-sqlite.yml --ref main
 gh run list --workflow blood-sqlite.yml --branch main --limit 1   # wait for the fallback job
 gh run download RUN_ID --name go-sqlite-rollback --dir fallback
 ```
+
+Check that the Go release's schema is at least as new as the journal's, then
+install `fallback` with the commands in step 2 above. To stay on Go, merge the
+revert before resuming Deploy.
 
 **If the installed release cannot back up or start**, the script refuses, because it
 takes a backup first. Copy that `fallback/release.tar.gz` to the host and unpack it as
