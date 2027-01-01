@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# S2 host prerequisites, clang with sanitizers, and Go with the module cache
+# The Blood archive that S2 names, clang with sanitizers, and Go with the module cache
 # filled per go.mod. Offline. Run on native macOS arm64 or Linux amd64.
 set -euo pipefail
 cd "$(dirname "$0")/../../.."
@@ -68,8 +68,14 @@ run() {
     if grep -E 'no tests to run|^ *--- SKIP' "$work/log"; then exit 1; fi
 }
 run release bloodsqlite -race -v
+# The regressions of B1, B2 and B3, which have no check of their own.
+for name in TestRejectedRunWriteStoresNothing TestRunWriteAfterARejection TestRejectedRunWriteKeepsOtherWork \
+    TestRunWriteCompletesAPausedWriteOnce TestEarlyResetKeepsThePausedWrite \
+    TestUnknownClassUnbindsItsSlot TestUnknownClassKeepsOtherSlots TestUnknownClassStoresNothing TestUnknownClassOutOfPlace \
+    TestStoppedRetryDeliversNothing TestStoppedRetryOfALaterRow TestRetryDeliversTheRowOnce TestStoppedRetryStoresNothing \
+    TestStoppedRetryOfAPragma; do
+    grep -q "^--- PASS: $name " "$work/log" || { echo "$name did not pass" >&2; exit 1; }
+done
 cp tools/blood-sqlite/checks/g1/probe.blood "$work/driver/capi/"
 build probe
 run probe bloodsqlite,g1probe -race -v -run '^TestTrapAfterWork$'
-
-bash tools/blood-sqlite/checks/S2.sh

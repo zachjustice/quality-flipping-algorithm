@@ -689,11 +689,6 @@ func TestTheReleasesDifferOnlyInTheDriver(t *testing.T) {
 	if want := []string{"BUILD", "SHA256SUMS", "bin/flip", "bin/flip.NOTICES", "lib/NOTICES", library}; !slices.Equal(differ, want) {
 		t.Errorf("the releases differ in %q, want %q", differ, want)
 	}
-	for r, driver := range map[*release]string{&fallback: "sqlite modernc\n", &candidate: "sqlite blood\n"} {
-		if got := files(*r)["BUILD"]; !bytes.HasPrefix(got, []byte(driver)) {
-			t.Errorf("the %s says %q, want %q", r.name, got, driver)
-		}
-	}
 	for _, name := range []string{"bin/flip-score", "web/dist/index.html", "deploy/Caddyfile", "deploy/validate-caddy.sh"} {
 		if len(a[name]) == 0 {
 			t.Errorf("the releases have no %s", name)

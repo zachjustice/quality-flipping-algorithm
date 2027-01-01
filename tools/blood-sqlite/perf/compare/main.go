@@ -42,7 +42,6 @@ func main() {
 	path(c.traced, perf.Reference, "reference-traced", "traced client with the reference driver")
 	path(c.traced, perf.Blood, "candidate-traced", "traced client with the Blood driver")
 	flag.StringVar(&c.visits, "visits", "", "program built from checks/V4-visits.c, for the suite release")
-	kept := flag.String("evaluate", "", "only evaluate this directory of kept results, measure nothing")
 	flag.StringVar(&c.reference, "reference", "", "client built with the reference driver")
 	flag.StringVar(&c.candidate, "candidate", "", "client built with the Blood driver")
 	flag.StringVar(&c.out, "out", "", "existing directory for the results")
@@ -50,9 +49,6 @@ func main() {
 	flag.StringVar(&c.suite, "suite", "driver", "workloads to run, driver, loops or release")
 	flag.IntVar(&c.rounds, "rounds", 15, "paired runs of each workload, at least 5")
 	flag.Parse()
-	if *kept != "" {
-		os.Exit(c.again(*kept, os.Stdout, os.Stderr))
-	}
 	os.Exit(c.run(os.Stdout, os.Stderr))
 }
 
@@ -98,33 +94,6 @@ func (c config) judge(runs []Run, f *facts) (report, string) {
 	return r, tables
 }
 
-// again repeats the evaluation of kept results. They must be complete, and the
-// kept table must be the one they give.
-func (c config) again(dir string, stdout, stderr io.Writer) int {
-	runs, err := readRuns(filepath.Join(dir, "runs.jsonl"))
-	var f *facts
-	if err == nil && c.suite == "release" {
-		var text []byte
-		if text, err = os.ReadFile(filepath.Join(dir, "facts.json")); err == nil {
-			err = json.Unmarshal(text, &f)
-		}
-	}
-	var table []byte
-	if err == nil {
-		table, err = os.ReadFile(filepath.Join(dir, "table.md"))
-	}
-	if err != nil {
-		fmt.Fprintln(stderr, "compare:", err)
-		return 1
-	}
-	r, tables := c.judge(runs, f)
-	if string(table) != tables {
-		fmt.Fprintln(stderr, "compare: table.md does not belong to these runs")
-		return 1
-	}
-	return r.print(stdout, tables)
-}
-
 func writeJSON(path string, v any) error {
 	encoded, err := json.MarshalIndent(v, "", "  ")
 	if err != nil {
@@ -142,24 +111,6 @@ func writeRuns(path string, runs []Run) error {
 		}
 	}
 	return os.WriteFile(path, b.Bytes(), 0o644)
-}
-
-func readRuns(path string) ([]Run, error) {
-	f, err := os.Open(path)
-	if err != nil {
-		return nil, err
-	}
-	defer f.Close()
-	var runs []Run
-	for decoder := json.NewDecoder(f); ; {
-		var r Run
-		if err := decoder.Decode(&r); errors.Is(err, io.EOF) {
-			return runs, nil
-		} else if err != nil {
-			return nil, err
-		}
-		runs = append(runs, r)
-	}
 }
 
 // print returns the exit status, 0 only for a pass.

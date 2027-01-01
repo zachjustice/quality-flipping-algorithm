@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # The last audit of the Blood SQLite candidate. Run it after the other checks:
 #   - What git has, and nothing else, builds both flips with an empty Go cache and
-#     passes the whole suite on each driver, under the umask of the controller.
+#     passes the whole suite on each driver with the same tests, under the umask of
+#     the controller. No other check runs the whole suites.
 #   - No statement of flip relies on what only the reference driver accepts.
 #   - The releases that P1 kept and the rehearsal of P2 are of this commit. Their
 #     names and results go to .scratch/blood-sqlite/END/evidence.md, for
@@ -21,13 +22,6 @@ work=$(cd "$work" && pwd -P)
 trap 'chmod -R u+w "$work" || true; rm -rf "$work"' EXIT
 # shellcheck source=tools/blood-sqlite/platform.sh
 source tools/blood-sqlite/platform.sh
-
-# Every task has its check.
-sed -n 's/^| \([A-Z]*[0-9]*\) | [^|]* | .*/\1/p' docs/research/blood-sqlite/BACKLOG.md | grep -v '^ID$' > "$work/tasks"
-[[ $(tail -n 1 "$work/tasks") == END ]]
-while read -r task; do
-    bash -n "tools/blood-sqlite/checks/$task.sh"
-done < "$work/tasks"
 
 if [[ -z $host ]]; then
     commit=$(git rev-parse HEAD)
@@ -87,14 +81,23 @@ export BLOOD_ARCHIVE=${BLOOD_ARCHIVE:-$cache/blood-0.0.25-$platform.tar.gz}
 GOTOOLCHAIN=$(go env GOVERSION)
 export GOTOOLCHAIN GOWORK=off GOFLAGS='-mod=readonly -buildvcs=false' GOPROXY=off GOCACHE=$work/go-cache
 cd "$source"
+# Every test and subtest, for the comparison of the two runs.
+suite() {
+    local out=$1
+    shift
+    if ! go test -count=1 -json "$@" ./internal/... ./cmd/... > "$out"; then
+        grep -E '"Action":"(fail|build-fail)"|"Output":".*(FAIL|panic|_test\.go:)' "$out" >&2 || true
+        echo "The suite failed: $*" >&2
+        exit 1
+    fi
+}
 
 echo '== The reference from a clean checkout'
 (
     export CGO_ENABLED=0
     go build -trimpath -o "$work/flip" ./cmd/flip
     "$work/flip" --help > /dev/null
-    go test -count=1 ./internal/... ./cmd/... > "$work/log" 2>&1 || { grep -vE '^ok|no test files' "$work/log" >&2; exit 1; }
-    echo "$(grep -c '^ok' "$work/log") packages passed"
+    suite "$work/reference.json"
     go test -count=1 -v ./tools/blood-sqlite/checks/end 2>&1 | tee "$work/log"
     for name in TestEveryStatementSuitsTheBloodDriver TestTheAuditFindsFaults; do
         grep -q "^--- PASS: $name " "$work/log" || { echo "$name did not pass" >&2; exit 1; }
@@ -106,9 +109,14 @@ bash tools/blood-sqlite/build.sh "$work/blood"
 go version -m "$work/blood/bin/flip" > "$work/settings"
 grep -q -- '-tags=bloodsqlite' "$work/settings"
 if grep 'modernc.org/sqlite' "$work/settings"; then echo 'The candidate links the reference driver' >&2; exit 1; fi
-bash tools/blood-sqlite/test.sh ./internal/... ./cmd/... > "$work/log" 2>&1 || { grep -vE '^ok|no test files' "$work/log" >&2; exit 1; }
-grep -q '^ok.*internal/bloodsqlite' "$work/log"
-echo "$(grep -c '^ok' "$work/log") packages passed"
+(
+    source "$work/blood/go.env"
+    suite "$work/candidate.json" -tags bloodsqlite
+)
+# The comparison links no driver.
+END_REFERENCE_SUITE=$work/reference.json END_CANDIDATE_SUITE=$work/candidate.json CGO_ENABLED=0 \
+    go test -count=1 -v -tags bloodsqlite ./tools/blood-sqlite/checks/end/suites 2>&1 | tee "$work/log"
+grep -q '^--- PASS: TestBothSuitesRanAndPassedTheSameTests ' "$work/log"
 
 if [[ -n $host ]]; then
     echo 'END passed for this host. NOT RUN: the evidence of the Linux amd64 releases.'

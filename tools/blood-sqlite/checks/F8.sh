@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Offline, with the same host prerequisites as S2.
+# A C compiler. Offline.
 set -euo pipefail
 cd "$(dirname "$0")/../../.."
 mkdir -p .scratch/blood-sqlite/F8
@@ -12,4 +12,3 @@ for option in -USQLITE_DEBUG -DSQLITE_DEBUG; do
     cc -O1 -pthread "$option" -I"$src" tools/blood-sqlite/checks/F8.c "$src/db_sqlite.c" -lm -o "$work/lifetime"
     (cd "$work/$option" && ../lifetime)
 done
-bash tools/blood-sqlite/checks/S2.sh

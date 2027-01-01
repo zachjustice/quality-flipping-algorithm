@@ -31,7 +31,7 @@ concurrency:
 
 jobs:
   # P1 packs both releases. The other checks run the reference and the candidate
-  # against each other. S1 and F1 need Docker on a Mac. G2, A3 and V4 end in a
+  # against each other. F1 needs Docker on a Mac. G2, A3 and V4 end in a
   # benchmark, which a shared runner cannot decide. P2 runs all of e2e twice, which
   # PR CI has to split over eight runners.
   check:
@@ -41,11 +41,12 @@ jobs:
       matrix:
         # The production system. Keep it equal to release.yml's build job.
         os: [ubuntu-24.04]
-        check: [P1, A1, A2, A4, B1, B2, B3, F3, F5, F7, F8, G1, V1, V2, V3]
+        check: [P1, A1, A2, A4, S2, F2, F3, F4, F5, F6, F7, F8, G1, V1, V2, V3, END]
         include:
           - { os: macos-15, check: A1 }
           - { os: macos-15, check: G1 }
           - { os: macos-15, check: V1 }
+          - { os: macos-15, check: END }
     name: ${{ matrix.check }} (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
     timeout-minutes: 60
@@ -91,7 +92,9 @@ jobs:
         shell: bash
         env:
           CHECK: ${{ matrix.check }}
-        run: bash -euo pipefail "tools/blood-sqlite/checks/$CHECK.sh"
+          # END has no releases to audit here. It still runs both suites.
+          ARGUMENT: ${{ matrix.check == 'END' && '--host' || '' }}
+        run: bash -euo pipefail "tools/blood-sqlite/checks/$CHECK.sh" ${ARGUMENT:+"$ARGUMENT"}
 
       - name: Keep the releases
         if: matrix.check == 'P1'

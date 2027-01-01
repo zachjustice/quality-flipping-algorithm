@@ -1,12 +1,11 @@
 #!/usr/bin/env bash
-# Full gate on Darwin arm64 with Docker. See DECISIONS.md for compiler archives.
+# S2 on Linux amd64, from Darwin arm64 with Docker. See DECISIONS.md for compiler archives.
 set -euo pipefail
 cd "$(dirname "$0")/../../.."
 if [[ $(uname -sm) != 'Darwin arm64' ]]; then
-    echo 'F1 requires macOS arm64 and Docker. Run S2.sh for host-only coverage.' >&2
+    echo 'F1 requires macOS arm64 and Docker. S2.sh covers the host.' >&2
     exit 1
 fi
-bash tools/blood-sqlite/checks/S2.sh
 
 # Give the containers only the build inputs. The compiler needs x86-64-v3.
 cache=$PWD/.scratch/blood-sqlite

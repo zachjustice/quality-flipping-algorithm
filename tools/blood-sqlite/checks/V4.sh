@@ -1,14 +1,11 @@
 #!/usr/bin/env bash
 # Times the candidate release against the Go fallback, both packed by bundle.sh
 # from this checkout, and fails unless the candidate stays inside the budget of
-# SPEC.md. Then evaluates the kept results again. See tools/blood-sqlite/perf/README.md.
-#   V4.sh           everything, 40 to 60 minutes on an idle machine
-#   V4.sh --kept    only the tests of the evaluator and the client, and the kept results
+# SPEC.md. Takes 40 to 60 minutes. See tools/blood-sqlite/perf/README.md.
 # Needs what bundle.sh needs except npm, 4 GB of free disk space for temporary
 # files, and for the timing a native macOS arm64 or Linux amd64 machine. Offline.
 # New results stay in .scratch/blood-sqlite/V4/perf-*.
 set -euo pipefail
-case "${1-}" in '' | --kept) kept=${1-} ;; *) echo 'usage: V4.sh [--kept]' >&2; exit 2 ;; esac
 cd "$(dirname "$0")/../../.."
 root=$(pwd -P)
 work=$(mktemp -d)
@@ -20,26 +17,14 @@ export GOCACHE=$root/.scratch/blood-sqlite/go-cache
 client=./tools/blood-sqlite/perf/client
 
 # A budget that cannot fail would prove nothing, nor would a client that hangs
-# on a wrong result.
+# on a wrong result. G2 tests the rules that all suites share.
 CGO_ENABLED=0 go vet -tags release ./tools/blood-sqlite/perf/...
-names='TestEvaluate TestExitStatus TestStatistics TestReleaseRules TestReleaseFacts TestKeptResults TestMixedFailureEndsClient TestFailuresEndTheServer'
+names='TestReleaseRules TestReleaseFacts TestMixedFailureEndsClient TestFailuresEndTheServer'
 CGO_ENABLED=0 go test -count=1 -v -tags release -run "^(${names// /|})\$" ./tools/blood-sqlite/perf/compare "$client" > "$work/log" 2>&1 || { cat "$work/log" >&2; exit 1; }
 if grep -E '^ *--- SKIP' "$work/log"; then exit 1; fi
 for name in $names; do grep "^--- PASS: $name " "$work/log" || { echo "$name did not pass" >&2; exit 1; }; done
 
 CGO_ENABLED=0 go build -o "$work/compare" ./tools/blood-sqlite/perf/compare
-again() {
-    local results found=
-    for results in tools/blood-sqlite/perf/release/*/; do
-        [[ -d $results ]] || break
-        found=1
-        echo "kept results: $results"
-        "$work/compare" -suite release -evaluate "$results" > "$work/again" || { cat "$work/again" >&2; return 1; }
-        tail -n 3 "$work/again"
-    done
-    [[ -n $found ]] || { echo 'No kept results' >&2; return 1; }
-}
-if [[ -n $kept ]]; then again; exit; fi
 
 # shellcheck source=tools/blood-sqlite/perf/host.sh
 source tools/blood-sqlite/perf/host.sh
@@ -102,5 +87,4 @@ refused() {
 refused "$work/candidate" -mode stored -workload lookup -dir "$work/databases"
 refused "$work/releases/candidate/bin/flip" --help
 "$work/releases/fallback/bin/flip" --help > /dev/null
-again || status=1
 exit "$status"

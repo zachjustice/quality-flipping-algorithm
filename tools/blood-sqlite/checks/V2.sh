@@ -2,7 +2,8 @@
 # Crashes, power loss, full and failing disks and contention between processes
 # of the reference and the Blood build on the same files. No acknowledged write
 # may be lost and no part of another may show.
-# Needs what build.sh, F4 and S2 need. Offline. Takes about two minutes.
+# Needs what build.sh needs. F4 has the open that meets another process
+# converting the file to WAL. Offline. Takes about two minutes.
 set -euo pipefail
 cd "$(dirname "$0")/../../.."
 root=$(pwd -P)
@@ -60,6 +61,3 @@ if [[ $(uname -s) == Darwin ]]; then shared=(-dynamiclib); fi
 export V2_REFERENCE=$work/reference V2_CANDIDATE=$work/candidate V2_INJECTOR=$work/fault
 CGO_ENABLED=0 named ./tools/blood-sqlite/checks/v2 'TestEveryCrashPointKeepsWholeTransactions TestTheCrashCheckNoticesLosses TestAKillInsideACallLeavesTheOthersWorking TestAKilledTransactionLeavesNoTraceAndNoLock TestKilledApplicationsKeepWhatTheyAcknowledged TestAKilledUpgradeIsFinishedByTheNextStart TestARefusedWriteIsReportedAndTakenBack TestAFullDiskInsideATransaction TestAFailedCheckpointKeepsTheWAL TestAFailedReadIsReported TestTheJournalOutlivesAFailingDisk TestTheCollectorOutlivesAFailingDisk TestAFailedRestoreCheckLosesNothing TestALongReaderHoldsBackCheckpoints TestAStaleSnapshotCannotWrite TestAHeldWriteLock TestWritersReadersAndCheckpointsTogether TestSimultaneousStarts TestSimultaneousRecoveries' -tags bloodsqlite
 grep ' changes: ' "$work/log"
-
-# An open that meets another process converting the file to WAL.
-bash tools/blood-sqlite/checks/F4.sh

@@ -1,11 +1,6 @@
 package main
 
 import (
-	"bytes"
-	"encoding/json"
-	"errors"
-	"os"
-	"path/filepath"
 	"strings"
 	"testing"
 
@@ -108,62 +103,5 @@ func TestReleaseFacts(t *testing.T) {
 		if got := strings.Join(f.problems(), "\n"); !strings.Contains(got, c.reason) {
 			t.Errorf("%s: want %q, got\n%s", c.name, c.reason, got)
 		}
-	}
-}
-
-// The kept results are evidence only as long as they give the kept table and a
-// pass.
-func TestKeptResults(t *testing.T) {
-	keep := func(t *testing.T, runs []Run, f facts) string {
-		dir := t.TempDir()
-		_, table := config{suite: "release"}.judge(runs, &f)
-		if err := errors.Join(writeRuns(filepath.Join(dir, "runs.jsonl"), runs), writeJSON(filepath.Join(dir, "facts.json"), f),
-			os.WriteFile(filepath.Join(dir, "table.md"), []byte(table), 0o600)); err != nil {
-			t.Fatal(err)
-		}
-		return dir
-	}
-	slow := change(perf.Blood, "scan", func(r *Run) { scale(r, 2) }, 0, 1, 2, 3, 4)(syntheticOf("release", 5))
-	spilled := soundFacts()
-	spilled.Visits["scan"][0].Spilled = 1
-	for _, c := range []struct {
-		name   string
-		runs   []Run
-		facts  facts
-		damage string // appended to the table
-		status int
-		output string
-	}{
-		{"a pass", syntheticOf("release", 5), soundFacts(), "", 0, "verdict: pass"},
-		{"too few pairs", syntheticOf("release", 4), soundFacts(), "", 1, "verdict: inconclusive"},
-		{"a regression", slow, soundFacts(), "", 1, "verdict: fail"},
-		{"a spill", syntheticOf("release", 5), spilled, "", 1, "verdict: fail"},
-		{"another table", syntheticOf("release", 5), soundFacts(), "better", 1, "does not belong"},
-	} {
-		dir := keep(t, c.runs, c.facts)
-		if c.damage != "" {
-			path := filepath.Join(dir, "table.md")
-			table, err := os.ReadFile(path)
-			if err == nil {
-				err = os.WriteFile(path, append(table, c.damage...), 0o600)
-			}
-			if err != nil {
-				t.Fatal(err)
-			}
-		}
-		var output bytes.Buffer
-		if status := (config{suite: "release"}).again(dir, &output, &output); status != c.status || !strings.Contains(output.String(), c.output) {
-			t.Errorf("%s: status %d, want %d and %q\n%s", c.name, status, c.status, c.output, output.String())
-		}
-	}
-	var line struct {
-		LatencyNS []int64 `json:"latency_ns"`
-	}
-	text, err := os.ReadFile(filepath.Join(keep(t, syntheticOf("release", 1), soundFacts()), "runs.jsonl"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if first, _, _ := bytes.Cut(text, []byte("\n")); json.Unmarshal(first, &line) != nil || line.LatencyNS != nil {
-		t.Error("the kept runs hold single latencies")
 	}
 }

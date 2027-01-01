@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# S2 host prerequisites, a C compiler and the repo's Go toolchain and modules.
+# A C compiler and the repo's Go toolchain and modules.
 set -euo pipefail
 cd "$(dirname "$0")/../../.."
 dir=.scratch/blood-sqlite/F3
@@ -16,4 +16,3 @@ CGO_ENABLED=0 go test -count=1 -v ./internal/journal -run "^($pattern)$" | tee "
 for test in "${tests[@]}"; do
     grep -Fq -- "--- PASS: $test (" "$work/journal"
 done
-bash tools/blood-sqlite/checks/S2.sh

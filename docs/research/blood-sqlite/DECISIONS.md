@@ -23,17 +23,10 @@ Copy smoke and libsmoke.so to /work in an amd64 bookworm container, make smoke e
 
 ## S1 • Go to Blood boundary
 
-Run `bash tools/blood-sqlite/checks/S1.sh` from the root on Darwin arm64
-with Xcode command line tools and local Docker with amd64 emulation.
-The full gate requires both targets and fails on Linux because it cannot
-run the macOS probe there. For a separate native diagnostic on Linux amd64,
-run `bash tools/blood-sqlite/checks/S1.sh --linux-only` on a v3 builder
-with clang/lld 16, binutils and a C compiler.
-
-Both commands rebuild the pinned spike with two extra test exports and run
-its original Go client before the extended probe. Install the README tools,
-nm and diff. Allow GitHub for uncached archives and Docker Hub and Debian
-for the containers.
+The check of this task was retired once the shipped library existed (see
+[Trimmed checks](#trimmed-checks)). It rebuilt the pinned spike with two extra
+test exports on macOS arm64 and emulated Linux amd64, and ran its original Go
+client before an extended probe. `spike.sh` still runs that client.
 
 Use a CGO-enabled executable and a private, release-matched Blood shared
 library in the same trusted directory. Build with Blood 0.0.25,
@@ -99,7 +92,7 @@ verify the replacement engine independently. Keep this baseline out of
 the default Go build and away from real databases.
 
 For a fresh checkout, install Bash, tar, shasum, diff, cmp, standard Unix
-tools and the S1 native build tools. Stage the matching archive from
+tools and a C compiler. Stage the matching archive from
 [Blood v0.0.25](https://github.com/anomalyco/blood/releases/tag/v0.0.25)
 in `.scratch/blood-sqlite/` as `blood-0.0.25-macos-arm64.tar.gz` or
 `blood-0.0.25-linux-x86_64.tar.gz`. Use a v3 compiler host on Linux.
@@ -558,7 +551,7 @@ leak but does not prove that leave frees anything.
 Run `bash tools/blood-sqlite/checks/G1.sh` with the F2 prerequisites, Go and the
 module cache. It stresses the table under ThreadSanitizer and AddressSanitizer,
 runs the Go tests in `checks/g1` against the release library, repeats a trap
-after SQLite's work in a test-only build and ends with S2.
+after SQLite's work in a test-only build.
 
 ## G2 • database/sql driver
 
@@ -870,10 +863,10 @@ deleting one Account leaves the other's rows as they were.
 journal. One answer is stored for each key and all four processes give it. This
 also shows that the two copies of SQLite respect each other's locks.
 
-**The whole suite** runs on both drivers, and the outcomes are compared down to
+**The whole suite** runs on both drivers in END, and the outcomes are compared down to
 the subtest. The candidate has one more test in `internal/journal`, for a
 guard that the reference lacks (see A2), and its own package. The 15 skipped
-tests are listed by name in `suites_test.go`. They need an environment variable
+tests are listed by name in `checks/end/suites`. They need an environment variable
 and none is about storage. Another skip fails the gate.
 
 **Not covered.** The seeded journals have one trading Account, so a migration
@@ -881,8 +874,7 @@ that mixes up Accounts would not show. The steps are the same Go code on both
 drivers. Crashes and disk faults are V2, restoring backups V3.
 
 Run `bash tools/blood-sqlite/checks/V1.sh` with G2's prerequisites, as an
-unprivileged user. It needs no idle machine and takes about five minutes. Linux
-amd64 has not been run.
+unprivileged user. It needs no idle machine. Linux amd64 has not been run.
 
 ## B1 • Refused completions
 
@@ -900,8 +892,7 @@ bad handle, a connection in use or a missing error buffer. The write stays
 paused, and an ordinary reset or finalize then commits it as F8 describes.
 `execute` and `fetch` with a wrong size of `out` or `info` are the same.
 
-Run `bash tools/blood-sqlite/checks/B1.sh` with the prerequisites of `build.sh`
-and S2. It needs no idle machine. Linux amd64 has not been run.
+G1 runs the tests in `checks/g1/run_write_test.go`. Linux amd64 has not been run.
 
 ## B2 • Refused rebinds
 
@@ -923,8 +914,7 @@ Calls refused before they reach the statement still change nothing: a bad
 handle, a connection in use, a missing error buffer or a null pointer with a
 length, which traps.
 
-Run `bash tools/blood-sqlite/checks/B2.sh` with the prerequisites of `build.sh`
-and S2. It needs no idle machine. Linux amd64 has not been run.
+G1 runs the tests in `checks/g1/bind_test.go`. Linux amd64 has not been run.
 
 ## B3 • Stopped retries
 
@@ -946,8 +936,8 @@ The check runs once per retry and not for every row. The Go driver retries
 under the same request, so a context that ends in between now stops it there.
 Signatures and the library revision are unchanged.
 
-Run `bash tools/blood-sqlite/checks/B3.sh` with the prerequisites of `build.sh`
-and F6. It needs no idle machine. Linux amd64 has not been run.
+G1 runs the tests in `checks/g1/fetch_test.go`, and G2 races the C code under
+sanitizers. Linux amd64 has not been run.
 
 ## V2 • Crashes, faults and contention
 
@@ -1272,7 +1262,7 @@ program on the QEMU 7.2 of Debian 12, by name. P1 already fetched it for the Blo
 The shell and the short-lived `flip-score`, which `flip scorer` starts, still run on Docker's.
 The emulator registered in Docker's machine is shared with other projects and was not
 changed. The gates do not repeat a crashed command or accept its status, since that would
-also hide a fault of the candidate. S1 still runs its short probe on Docker's emulator.
+also hide a fault of the candidate.
 
 **Reading another crash.** P1 first ends a program with SIGSEGV and says whether the emulator
 reports it. `A1-trace.c` reports a fault outside Go code, since Go says nothing about one on a
@@ -1290,3 +1280,40 @@ P2. They are the open items at the top of the release runbook.
 
 Run `bash tools/blood-sqlite/checks/END.sh` after P1 and P2 on the same tree. `--host`
 leaves the evidence out. It needs no idle machine and takes about five minutes.
+
+## Trimmed checks
+
+Each task shipped a check that works by itself, and END reran them all. So a full
+pass repeated the same work: S2 ran 15 times on macOS, both suites three times, P1
+three times and the rehearsal twice. After END passed, the maintainer had the repeats
+removed. No limit, driver or application code changed. A full pass now runs these once:
+
+| Was repeated | Runs in |
+| --- | --- |
+| S2 inside F1 to F8, G1, G2 and V2 | S2 on the host, F1 on Linux amd64 |
+| F2 and F4 inside F4, F6 and V2 | F2 and F4 |
+| B1, B2, B3 | G1 requires their tests by name. F6, F7, F8 and G2 have the rest |
+| Both suites in V1, END and after END | END, from a clean checkout, with V1's comparison down to the subtest |
+| P1 and the rehearsal after END, P1 before P2 | P2, which runs P1 on a Mac |
+| The shared rules of the benchmark judge in A3 and V4 | G2 |
+
+`checks/ID.sh` alone therefore shows less than it did. Run the ones it builds on as
+well, or `ralph.sh --verify`. A native Linux amd64 host needs the list in the
+[runbook](../../blood-sqlite-release.md#collect-the-evidence), since P2 does not run P1 there.
+
+**S1 is retired.** It tested a prototype library that does not ship. What it showed
+is now shown of the shipped one:
+
+| S1 | macOS arm64 | Linux amd64 |
+| --- | --- | --- |
+| Exported symbols | G1 | P1 |
+| Library found beside the program, clear failure without it | A1, P2 | P1, P2 |
+| Traps, threads that end after one, other threads meanwhile | G1 | P1, with G1's tests, new |
+
+Its call overhead was printed and never judged. The numbers stay under S1.
+
+**Assertions removed.** The kept results of V4 are no longer judged again, since
+that only showed that the kept files agree with each other. P2 no longer compares the
+first line of `BUILD`, which our own script writes. Its trace shows the driver, and END
+still ties `BUILD` to the commit. Minimum numbers of tests are gone. Where one that
+goes missing would matter, the check names it. A skip still fails.

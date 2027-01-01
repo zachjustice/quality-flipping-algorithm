@@ -212,17 +212,20 @@ def worker(backend, folder, prompt, review=False):
     return report
 
 
+# What a full pass leaves out, and the checks that cover it. Of these only P1 has a
+# script (DECISIONS.md, Trimmed checks).
+COVERED = {"S1": "G1 P1 P2", "B1": "G1 F8", "B2": "G1 F7", "B3": "G1 G2 F6", "P1": "P2"}
+
+
 def verify(rows, key):
     for item in (rows if key == "END" else [key]):
+        if key == "END" and item in COVERED:
+            print(f"Leaving {item} to {COVERED[item]}", flush=True)
+            continue
         check = TOOLS / "checks" / f"{item}.sh"
         require(check.is_file(), f"Missing gate {check}")
         print("Checking", item, flush=True)
         sp.run(["bash", "-euo", "pipefail", str(check)], check=True)
-    if key == "END":
-        sp.run(["go", "test", "-count=1", "./internal/..."], check=True,
-               env={**os.environ, "CGO_ENABLED": "0"})
-        for name in ("test.sh", "rehearse.sh"):
-            sp.run(["bash", "-euo", "pipefail", str(TOOLS / name)], check=True)
 
 
 def line(text):

@@ -7,7 +7,7 @@ import subprocess
 import tempfile
 import unittest
 
-from loop import BRANCH, DOC, WORK, PROGRESS, TOOLS, tasks, select
+from loop import BRANCH, COVERED, DOC, WORK, PROGRESS, TOOLS, tasks, select
 
 FAKE = '''#!/usr/bin/env python3
 import json, os, pathlib, sys
@@ -178,6 +178,22 @@ class Controller(unittest.TestCase):
         self.git("switch", "-c", "unrelated")
         self.invoke(ok=False)
         self.assertFalse((self.root / WORK / "S1").exists())
+
+    def test_verify_runs_each_remaining_check_once(self):
+        rows = list(tasks())
+        (self.root / PROGRESS).write_text("".join(f"## {key} — verified\n" for key in rows))
+        checks = self.root / TOOLS / "checks"
+        checks.mkdir(parents=True)
+        wanted = [key for key in rows if key not in COVERED]
+        for key in wanted:
+            (checks / f"{key}.sh").write_text(f"echo {key} >> ran")
+        verify = ["bash", str(DOC / "ralph.sh"), "--verify"]
+        subprocess.run(verify, cwd=self.root, check=True, capture_output=True)
+        self.assertEqual((self.root / "ran").read_text().split(), wanted)
+        (checks / "G1.sh").unlink()
+        proc = subprocess.run(verify, cwd=self.root, text=True, capture_output=True)
+        self.assertNotEqual(proc.returncode, 0)
+        self.assertIn("Missing gate", proc.stderr)
 
     def test_skip_clean_blocker(self):
         proc = subprocess.run(["bash", str(DOC / "ralph.sh"), "--run"], cwd=self.root,

@@ -36,10 +36,11 @@ step_go() {
     cd "$source"
     CGO_ENABLED=0 go test -c -o "$tests/bloodscore" ./internal/bloodscore
     source "$dir/first/out/stage/blood/go.env"
-    go vet -tags bloodsqlite ./internal/bloodsqlite ./internal/sqlitedriver ./tools/blood-sqlite/checks/a1
+    go vet -tags bloodsqlite ./internal/bloodsqlite ./internal/sqlitedriver ./tools/blood-sqlite/checks/{a1,g1}
     go test -c -tags bloodsqlite -o "$tests/bloodsqlite" ./internal/bloodsqlite
     go test -c -tags bloodsqlite -o "$tests/sqlitedriver" ./internal/sqlitedriver
     go test -c -tags bloodsqlite -o "$tests/a1" ./tools/blood-sqlite/checks/a1
+    go test -c -tags bloodsqlite -o "$tests/g1" ./tools/blood-sqlite/checks/g1
     local shared=(-shared -fPIC) libraries=(-ldl)
     if [[ $(go env GOOS) == darwin ]]; then
         shared=(-dynamiclib)
@@ -126,10 +127,10 @@ step_install() {
     chmod -R a-w "$prefix/releases"
 }
 
-# Runs a compiled test in the directory of its package. A renamed test or a skip
-# must not pass for a run.
+# Runs a compiled test in the directory of its package. The named tests must be
+# among those that passed, and none may be skipped.
 tested() {
-    local wanted=$1 program=$2 package=$3
+    local names=$1 program=$2 package=$3 name
     shift 3
     if ! (cd "$source/$package" && ${EMULATED:+"$EMULATOR"} "$tests/$program" -test.v -test.timeout 20m "$@") > "$scratch/log" 2>&1; then
         cat "$scratch/log" >&2
@@ -137,7 +138,9 @@ tested() {
     fi
     if grep -E '^ *--- SKIP' "$scratch/log"; then exit 1; fi
     grep '^--- PASS' "$scratch/log"
-    [[ $(grep -c '^--- PASS' "$scratch/log") -ge $wanted ]] || { echo "Expected at least $wanted tests in $package" >&2; exit 1; }
+    for name in $names; do
+        grep -q "^--- PASS: $name " "$scratch/log" || { echo "$name of $package did not pass" >&2; exit 1; }
+    done
 }
 
 step_run() {
@@ -162,15 +165,19 @@ step_run() {
     # The packaged library goes before the one the tests were linked with.
     (
         export LD_LIBRARY_PATH=$prefix/candidate/lib DYLD_LIBRARY_PATH=$prefix/candidate/lib
-        tested 24 bloodsqlite internal/bloodsqlite
-        tested 1 sqlitedriver internal/sqlitedriver
+        tested 'TestTransactions TestCancellation TestTrap TestConcurrentUse' bloodsqlite internal/bloodsqlite
+        tested TestABuildRegistersOneDriver sqlitedriver internal/sqlitedriver
+        # Threads that end after a trap or an error, and traps beside working calls.
+        names='TestTraps TestThreadTransitions TestUnlockedGoroutines'
+        tested "$names" g1 tools/blood-sqlite/checks/g1 -test.run "^(${names// /|})\$"
     )
     # Every command that opens a database, traced. Then without the library.
     A1_REFERENCE=$prefix/fallback/bin/flip A1_CANDIDATE=$prefix/candidate/bin/flip A1_TRACER=$tests/trace \
-        tested 3 a1 tools/blood-sqlite/checks/a1
+        tested 'TestEveryOpenPathReachesOnlyTheSelectedDriver TestTheTracerReportsAFaultOutsideGo TestTheCandidateNeedsItsLibrary' \
+        a1 tools/blood-sqlite/checks/a1
     # The rest of deploy/build-scorer.sh.
     cmp "$prefix/fallback/bin/flip-score" "$prefix/candidate/bin/flip-score"
-    FLIP_BLOOD_SCORER=$prefix/candidate/bin/flip-score tested 3 bloodscore internal/bloodscore -test.run '^TestBlood'
+    FLIP_BLOOD_SCORER=$prefix/candidate/bin/flip-score tested 'TestBloodGenerationMatchesGo TestBloodLargeSparseMarket TestBloodMatchesHostAtQuantileTie' bloodscore internal/bloodscore -test.run '^TestBlood'
 
     [[ -n ${EMULATOR:-} ]] || { echo 'NOT RUN: the baseline CPU'; return; }
     # The first amd64 CPU, without SSE4 or AVX. The fallback reads the result.

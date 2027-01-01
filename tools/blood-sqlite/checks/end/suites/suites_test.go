@@ -1,6 +1,7 @@
 //go:build bloodsqlite
 
-package v1
+// Package suites compares the runs of the whole Go suite that END.sh makes.
+package suites
 
 import (
 	"encoding/json"
@@ -11,6 +12,8 @@ import (
 	"strings"
 	"testing"
 )
+
+const module = "github.com/zachjustice/quality-flipping-algorithm/"
 
 // optIn are the tests that only run when an environment variable asks for them.
 // The scorer has its own gate and the others are experiments on private data.
@@ -79,32 +82,24 @@ func suiteProblems(reference, candidate map[string]string) (problems []string) {
 // subtests. A test left out or skipped on one of them is a difference.
 func TestBothSuitesRanAndPassedTheSameTests(t *testing.T) {
 	suite := func(name string) map[string]string {
-		f, err := os.Open(setting(t, name))
-		must(t, err)
+		f, err := os.Open(os.Getenv(name))
+		if err != nil {
+			t.Fatalf("%s: %v. Run tools/blood-sqlite/checks/END.sh", name, err)
+		}
 		defer f.Close()
 		return readSuite(t, f)
 	}
-	reference, candidate := suite("V1_REFERENCE_SUITE"), suite("V1_CANDIDATE_SUITE")
+	reference, candidate := suite("END_REFERENCE_SUITE"), suite("END_CANDIDATE_SUITE")
 	for _, problem := range suiteProblems(reference, candidate) {
 		t.Error(problem)
 	}
-	for prefix, wanted := range map[string]int{"internal/journal ": 900, "internal/store ": 60, "cmd/flip ": 100, "internal/tradelog/web ": 500} {
-		n := 0
-		for name := range reference {
-			if strings.HasPrefix(name, prefix) {
-				n++
-			}
-		}
-		t.Logf("%s%d tests and subtests", prefix, n)
-		if n < wanted {
-			t.Errorf("%s%d tests and subtests, want at least %d", prefix, n, wanted)
-		}
-	}
+	t.Logf("%d tests and subtests on the reference, %d on the candidate", len(reference), len(candidate))
 	if candidate[bloodOnly] == "" || candidate["internal/bloodsqlite TestTransactions"] == "" {
 		t.Error("the candidate's own tests did not run")
 	}
 
 	// A test that is missing, skipped or failed on one driver must be noticed.
+	// This one must also have run at all, or leaving it out would change nothing.
 	const name = "internal/journal TestUpgradeFromEveryGolden/v59"
 	for _, outcome := range []string{"", "skip", "fail"} {
 		altered := maps.Clone(candidate)

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# S2 host prerequisites, a C compiler and the root and e2e Go modules.
+# A C compiler and the root and e2e Go modules.
 set -euo pipefail
 cd "$(dirname "$0")/../../.."
 dir=.scratch/blood-sqlite/F5
@@ -24,4 +24,3 @@ preview=TestAccountsAdministerPreviewReadsWALWithoutChangingFiles
 go build -buildvcs=false -o "$work/bin/flip" ./cmd/flip
 FLIP_BIN="$PWD/$work/bin/flip" go -C e2e test -count=1 -v . -run "^$preview$" | tee "$work/preview"
 grep -Fq -- "--- PASS: $preview (" "$work/preview"
-bash tools/blood-sqlite/checks/S2.sh

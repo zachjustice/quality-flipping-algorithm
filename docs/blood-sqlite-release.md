@@ -82,19 +82,18 @@ and compilers give the same `RELEASE_ID`, which `releases.txt` beside the logs i
 Use a clean checkout of the commit to install. Archives of an uncommitted tree say
 `-dirty` in `COMMIT` and have another `RELEASE_ID`.
 
-1. On an Apple silicon Mac with Docker, idle and on mains power, run every check, both
-   suites and the rehearsal. This takes two to three hours, of which the
-   benchmarks are about 50 minutes.
+1. On an Apple silicon Mac with Docker, idle and on mains power, run every distinct
+   check, both suites and the rehearsal. The benchmarks are about 50 minutes of it.
 
    ```sh
    docs/research/blood-sqlite/ralph.sh --verify
    ```
 
 2. On native Linux amd64, with what [Build](#build) and [e2e](../e2e/README.md) need and
-   `qemu-user-static`, as an unprivileged user. S1 and F1 need the Mac.
+   `qemu-user-static`, as an unprivileged user. F1 needs the Mac.
 
    ```sh
-   for id in S2 F2 F3 F4 F5 F6 F7 F8 G1 G2 A1 A2 A3 A4 B1 B2 B3 V1 V2 V3 P1 V4 P2 END; do
+   for id in S2 F2 F3 F4 F5 F6 F7 F8 G1 G2 A1 A2 A3 A4 V1 V2 V3 P1 V4 P2 END; do
      bash -euo pipefail "tools/blood-sqlite/checks/$id.sh" || { echo "$id failed"; break; }
    done
    ```
@@ -103,8 +102,7 @@ Use a clean checkout of the commit to install. Archives of an uncommitted tree s
    disk busy, free disk space if it is nearly full, and run it again. Do not change a limit.
 3. Copy the results of V4 from `.scratch/blood-sqlite/V4/perf-*` to
    `tools/blood-sqlite/perf/release/linux-x86_64/`, add them to the
-   [table](../tools/blood-sqlite/perf/README.md#releases) and commit both. `V4.sh --kept`
-   evaluates them again. That commit changes no program, but it changes `COMMIT` and so
+   [table](../tools/blood-sqlite/perf/README.md#releases) and commit both. That commit changes no program, but it changes `COMMIT` and so
    the `RELEASE_ID`. Install the archives that were tested.
 4. Keep `.scratch/blood-sqlite/P1/releases-linux-x86_64/` of the Linux host, which holds
    the archives to install, and `.scratch/blood-sqlite/END/evidence.md`, which has their

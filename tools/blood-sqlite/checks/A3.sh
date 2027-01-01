@@ -32,7 +32,6 @@ shared() {
     export CGO_ENABLED=0
     go vet ./internal/journal ./internal/store ./tools/blood-sqlite/perf/...
     shared
-    named ./tools/blood-sqlite/perf/compare 'TestEvaluate TestExitStatus TestStatistics'
 )
 bash tools/blood-sqlite/build.sh "$work/blood"
 (

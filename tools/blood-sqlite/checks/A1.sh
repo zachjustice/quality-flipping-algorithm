@@ -13,20 +13,17 @@ GOTOOLCHAIN=$(go env GOVERSION)
 export GOTOOLCHAIN GOWORK=off GOFLAGS='-mod=readonly -buildvcs=false' GOPROXY=off
 export GOCACHE=$root/.scratch/blood-sqlite/go-cache
 blood=github.com/zachjustice/quality-flipping-algorithm/internal/bloodsqlite
-# A renamed test or a skip must not pass for a run.
+# A skip or a pattern that finds nothing must not pass for a run.
 tested() {
-    local wanted=$1
-    shift
     go test -count=1 -v "$@" 2>&1 | tee "$work/log"
     if grep -E 'no tests to run|^ *--- SKIP|no test files' "$work/log"; then exit 1; fi
-    [[ $(grep -c '^--- PASS' "$work/log") -ge $wanted ]] || { echo "Expected at least $wanted tests" >&2; exit 1; }
 }
 # Connections and the write queue, administration, snapshots, previews and
 # migrations, then the CLI over them.
 opens() {
-    tested 121 "$@" -run '^Test(StmtCache|Readers|CloseDrains|ReplacedSessions|ANoWait|Writers|AWriter|.*WriteLock|Administration|Snapshot|ReadOnly|.*Upgrade|.*Backup|.*Schema|.*Research|CheckReady|Concurrent.*Open)' ./internal/journal
-    tested 37 "$@" ./internal/store ./internal/datasummary ./internal/sqlitedriver
-    tested 17 "$@" -run '^Test(.*Backup|Restore|.*Delet)' ./cmd/flip
+    tested "$@" -run '^Test(StmtCache|Readers|CloseDrains|ReplacedSessions|ANoWait|Writers|AWriter|.*WriteLock|Administration|Snapshot|ReadOnly|.*Upgrade|.*Backup|.*Schema|.*Research|CheckReady|Concurrent.*Open)' ./internal/journal
+    tested "$@" ./internal/store ./internal/datasummary ./internal/sqlitedriver
+    tested "$@" -run '^Test(.*Backup|Restore|.*Delet)' ./cmd/flip
 }
 
 # The default stays the reference driver, without cgo.
@@ -66,6 +63,9 @@ if grep 'modernc.org/sqlite' "$work/settings"; then echo 'The candidate links th
     clang -O1 -Wall -Wextra -Werror "${shared[@]}" "-I$work/blood/include" tools/blood-sqlite/checks/A1-trace.c \
         "-L$work/blood/lib" -lbsqlite_v1 "-Wl,-rpath,$work/blood/lib" ${libs[@]+"${libs[@]}"} -o "$work/trace"
     export A1_REFERENCE=$work/reference A1_CANDIDATE=$candidate A1_TRACER=$work/trace
-    tested 3 -tags bloodsqlite ./tools/blood-sqlite/checks/a1
+    tested -tags bloodsqlite ./tools/blood-sqlite/checks/a1
+    for name in TestEveryOpenPathReachesOnlyTheSelectedDriver TestTheTracerReportsAFaultOutsideGo TestTheCandidateNeedsItsLibrary; do
+        grep -q "^--- PASS: $name " "$work/log" || { echo "$name did not pass" >&2; exit 1; }
+    done
     opens -race -tags bloodsqlite
 )

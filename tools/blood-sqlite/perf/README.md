@@ -239,8 +239,7 @@ RSS closest at 0.947.
 
 `checks/V4.sh`, for V4. It builds the candidate and the Go fallback with
 `bundle.sh`, runs nine pairs and takes about 40 minutes. The limits and the rules
-for noise and idleness are those above. `V4.sh --kept` only evaluates the results
-in `release/` again, after the tests of the evaluator and the client.
+for noise and idleness are those above.
 
 **The candidate passes on macOS arm64. Native Linux amd64 speed is unmeasured until
 V4 also passes on an idle native Linux amd64 host. That is required before
