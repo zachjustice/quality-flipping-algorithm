@@ -67,6 +67,7 @@ extern service DbFlat {
     fn insert_u32(h: u64, sql: [u8], ncols: u32, v: [u32], mut err: [u8]) -> u32 = "bsq_insert_u32"
     fn insert_i64(h: u64, sql: [u8], ncols: u32, v: [i64], mut err: [u8]) -> u32 = "bsq_insert_i64"
     fn insert_text(h: u64, sql: [u8], bytes: [u8], offs: [u32], mut err: [u8]) -> u32 = "bsq_insert_text"
+    fn snapshot(src: u64, dst: u64, mut err: [u8]) -> u32 = "bsq_snapshot"
     fn clone(src: [u8], dst: [u8], force_copy: u32, mut err: [u8]) -> u32 = "bsq_clone"
 }
 
@@ -505,15 +506,29 @@ pub fn copy_file(from: str, to: str, force_copy: bool) -> bool needs { DbFlat } 
     rc == 0
 }
 
-/// The part of an edit: `path.part` as a copy of `path` (see `copy_file`), opened for writing without a
-/// journal, so that `finish` renames it over `path`. `path` itself is not changed. A part left by a run that did not
-/// finish is removed first. Ends with `finish` (or `close_keep`, to be continued by another process).
+priv fn snapshot(path: str, part: Db) needs { DbFlat } fails { DbError } {
+    let source = open_at(path, mode_code(.LiveReadOnly))?
+    let err: [u8; 516] = [0; 516]
+    let rc = DbFlat.snapshot(source, part.handle, mut err)
+    let cleanup: [u8; 516] = [0; 516]
+    let closed = DbFlat.close(source, mut cleanup)
+    check_rc(rc, err)?
+    check_rc(closed, cleanup)?
+}
+
+/// A consistent snapshot including committed WAL pages. Both values of force_copy now use
+/// SQLite's backup API. Stop other writers before copying and close all source connections
+/// before publishing with finish. A part left by a run that did not finish is removed first.
 pub fn Db.open_part_copy(path: str, force_copy: bool) -> Db needs { DbFlat, std.sys.Fs } fails { DbError, std.sys.IoError } {
-    let part = part_path(path)?
-    if std.sys.Fs.exists(part)? { std.sys.Fs.remove(part)? }
-    let _ = copy_file(path, part, force_copy)?
-    let h = open_at(part, PART_MODE)?
-    Db { handle: h, path: path.clone(), part }
+    let _ = force_copy
+    let part = Db.open_new(path)?
+    try { snapshot(path, part)? } catch {
+        DbError { code, text } => {
+            part.close()?
+            fail DbError { code, text }
+        },
+    }
+    move part
 }
 
 // A filesystem failure during cleanup must not replace a prior database failure.

@@ -1087,3 +1087,66 @@ test "a new file closed inside a transaction is not reported as finished" {
         assert begun && keep == 1012
     }
 }
+
+priv fn copy_live_wal(path: str) needs { DbFlat, std.sys.Fs } fails { DbError, std.sys.IoError } {
+    let source = Db.open_edit(path)?
+    defer source.close()?
+    source.exec("CREATE TABLE n(a); PRAGMA wal_checkpoint(TRUNCATE); INSERT INTO n VALUES(1)")?
+    assert count_rows(source, "n")? == 1
+    let part = Db.open_part_copy(path, true)?
+    defer part.close_keep()?
+    assert count_rows(part, "n")? == 1
+}
+
+test "open_part_copy includes committed WAL rows through publication" {
+    provide { DbFlat, std.sys.Host } {
+        let t = std.test.TempDir.with_prefix("db")?
+        defer std.test.TempDir.close(move t)?
+        let path = "${std.test.TempDir.path(t)}/live.db"
+        copy_live_wal(path)?
+        Db.reopen_new(path)?.finish()?
+        let published = Db.open_read(path)?
+        defer published.close()?
+        assert count_rows(published, "n")? == 1
+    }
+}
+
+test "open_part_copy preserves checkpointed rows alongside edits" {
+    provide { DbFlat, std.sys.Host } {
+        let t = std.test.TempDir.with_prefix("db")?
+        defer std.test.TempDir.close(move t)?
+        let path = "${std.test.TempDir.path(t)}/edit.db"
+        let source = Db.open_edit(path)?
+        let setup = try {
+            source.exec("CREATE TABLE n(a); INSERT INTO n VALUES(1); PRAGMA wal_checkpoint(TRUNCATE)")?
+            "ok"
+        } catch { DbError { code, text } => "$code|$text" }
+        source.close()?
+        assert setup == "ok"
+        let part = Db.open_part_copy(path, false)?
+        let edit = try { part.exec("INSERT INTO n VALUES(2)")?; "ok" } catch {
+            DbError { code, text } => "$code|$text"
+        }
+        assert edit == "ok"
+        part.finish()?
+        let published = Db.open_read(path)?
+        defer published.close()?
+        assert first_text(published, "SELECT group_concat(a ORDER BY rowid) FROM n")? == "1,2"
+    }
+}
+
+test "open_part_copy leaves no publishable part after source failure" {
+    provide { DbFlat, std.sys.Host } {
+        let t = std.test.TempDir.with_prefix("db")?
+        defer std.test.TempDir.close(move t)?
+        let path = "${std.test.TempDir.path(t)}/bad.db"
+        junk_file(path, 512, 65)?
+        Db.open_new(path)?.close_keep()?
+        let refused = try { Db.open_part_copy(path, false)?.close_keep()?; false } catch {
+            DbError { .. } => true,
+            _ => ?
+        }
+        assert refused
+        assert present("$path.part") == "no"
+    }
+}

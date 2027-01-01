@@ -665,6 +665,22 @@ uint64_t bsq_open(const uint8_t *path, size_t pn, uint32_t mode, uint8_t *error,
                           !part, 5000, error, cap);
 }
 
+// The source and destination are private to open_part_copy. A single step
+// holds a read transaction over the entire snapshot, including WAL pages.
+uint32_t bsq_snapshot(uint64_t src, uint64_t dst, uint8_t *error, size_t cap) {
+  ErrorOut err = {error, cap};
+  sqlite3 *from = (sqlite3 *)(uintptr_t)src;
+  sqlite3 *to = (sqlite3 *)(uintptr_t)dst;
+  sqlite3_backup *backup = sqlite3_backup_init(to, "main", from, "main");
+  if (!backup) return fail_db(err, to, sqlite3_errcode(to));
+  int step = sqlite3_backup_step(backup, -1);
+  int rc = sqlite3_backup_finish(backup);
+  if (step != SQLITE_DONE) return fail_db(err, to, step);
+  if (rc != SQLITE_OK) return fail_db(err, to, rc);
+  // Page one may carry the source's WAL mode. Restore part semantics.
+  return verify(to, err, "PRAGMA journal_mode=OFF", "off");
+}
+
 // An explicit transaction or savepoint. SQLite can end one by itself after
 // some errors, so ask instead of tracking BEGIN and COMMIT. A paused
 // autocommit statement can hold locks while this is zero.
