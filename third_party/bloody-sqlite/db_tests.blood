@@ -118,6 +118,51 @@ test "a new file is written beside its name and renamed when finished" {
     }
 }
 
+test "reopen_new refuses a missing part and leaves the published row intact" {
+    provide { DbFlat, std.sys.Host } {
+        let t = std.test.TempDir.with_prefix("db")?
+        defer std.test.TempDir.close(move t)?
+        let final = "${std.test.TempDir.path(t)}/out.db"
+        let db = Db.open_new(final)?
+        let out = try {
+            db.exec("CREATE TABLE n(a TEXT); INSERT INTO n VALUES ('published')")?
+            "ok"
+        } catch { DbError { code, text } => "$code|$text" }
+        assert out == "ok"
+        db.finish()?
+        let refused = try { Db.reopen_new(final)?.close_keep()?; false } catch { DbError { .. } => true }
+        assert refused
+        assert present("$final.part") == "no"
+        let r = Db.open_read(final)?
+        defer r.close()?
+        assert first_text(r, "SELECT a FROM n")? == "published"
+    }
+}
+
+test "reopen_new preserves saved rows and publishes further edits" {
+    provide { DbFlat, std.sys.Host } {
+        let t = std.test.TempDir.with_prefix("db")?
+        defer std.test.TempDir.close(move t)?
+        let final = "${std.test.TempDir.path(t)}/out.db"
+        let db = Db.open_new(final)?
+        let saved = try {
+            db.exec("CREATE TABLE n(a TEXT); INSERT INTO n VALUES ('saved')")?
+            "ok"
+        } catch { DbError { code, text } => "$code|$text" }
+        db.close_keep()?
+        assert saved == "ok"
+        let resumed = Db.reopen_new(final)?
+        let edit = try { resumed.exec("INSERT INTO n VALUES ('added')")?; "ok" } catch {
+            DbError { code, text } => "$code|$text"
+        }
+        assert edit == "ok"
+        resumed.finish()?
+        let r = Db.open_read(final)?
+        defer r.close()?
+        assert first_text(r, "SELECT group_concat(a ORDER BY rowid) FROM n")? == "saved,added"
+    }
+}
+
 test "closing a new file that was not finished removes it" {
     provide { DbFlat, std.sys.Host } {
         let t = std.test.TempDir.with_prefix("db")?
@@ -1040,5 +1085,68 @@ test "a new file closed inside a transaction is not reported as finished" {
         let begun = try { kept.exec(sql)?; true } catch { DbError { .. } => false }
         let keep = try { kept.close_keep()?; 0 } catch { DbError { code, .. } => wrapper_code(code) }
         assert begun && keep == 1012
+    }
+}
+
+priv fn copy_live_wal(path: str) needs { DbFlat, std.sys.Fs } fails { DbError, std.sys.IoError } {
+    let source = Db.open_edit(path)?
+    defer source.close()?
+    source.exec("CREATE TABLE n(a); PRAGMA wal_checkpoint(TRUNCATE); INSERT INTO n VALUES(1)")?
+    assert count_rows(source, "n")? == 1
+    let part = Db.open_part_copy(path, true)?
+    defer part.close_keep()?
+    assert count_rows(part, "n")? == 1
+}
+
+test "open_part_copy includes committed WAL rows through publication" {
+    provide { DbFlat, std.sys.Host } {
+        let t = std.test.TempDir.with_prefix("db")?
+        defer std.test.TempDir.close(move t)?
+        let path = "${std.test.TempDir.path(t)}/live.db"
+        copy_live_wal(path)?
+        Db.reopen_new(path)?.finish()?
+        let published = Db.open_read(path)?
+        defer published.close()?
+        assert count_rows(published, "n")? == 1
+    }
+}
+
+test "open_part_copy preserves checkpointed rows alongside edits" {
+    provide { DbFlat, std.sys.Host } {
+        let t = std.test.TempDir.with_prefix("db")?
+        defer std.test.TempDir.close(move t)?
+        let path = "${std.test.TempDir.path(t)}/edit.db"
+        let source = Db.open_edit(path)?
+        let setup = try {
+            source.exec("CREATE TABLE n(a); INSERT INTO n VALUES(1); PRAGMA wal_checkpoint(TRUNCATE)")?
+            "ok"
+        } catch { DbError { code, text } => "$code|$text" }
+        source.close()?
+        assert setup == "ok"
+        let part = Db.open_part_copy(path, false)?
+        let edit = try { part.exec("INSERT INTO n VALUES(2)")?; "ok" } catch {
+            DbError { code, text } => "$code|$text"
+        }
+        assert edit == "ok"
+        part.finish()?
+        let published = Db.open_read(path)?
+        defer published.close()?
+        assert first_text(published, "SELECT group_concat(a ORDER BY rowid) FROM n")? == "1,2"
+    }
+}
+
+test "open_part_copy leaves no publishable part after source failure" {
+    provide { DbFlat, std.sys.Host } {
+        let t = std.test.TempDir.with_prefix("db")?
+        defer std.test.TempDir.close(move t)?
+        let path = "${std.test.TempDir.path(t)}/bad.db"
+        junk_file(path, 512, 65)?
+        Db.open_new(path)?.close_keep()?
+        let failure = try { Db.open_part_copy(path, false)?.close_keep()?; 0 } catch {
+            DbError { code, .. } => primary_code(code),
+            _ => ?
+        }
+        assert failure == 26 // SQLITE_NOTADB from the source
+        assert present("$path.part") == "no"
     }
 }

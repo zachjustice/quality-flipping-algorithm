@@ -8,10 +8,10 @@ priv fn floats(mut out: str, values: [f64]) {
     }
 }
 
-priv fn report(mut out: str, id: i64, tier: Tier, s: Stats, best: Option<Quote>) {
+priv fn report(mut out: str, measurement: u64, id: i64, tier: Tier, s: Stats, best: Option<Quote>) {
     let has_data: u64 = if s.has_data { 1 } else { 0 }
     let ou_five: u64 = if s.ou_five { 1 } else { 0 }
-    out.push("$id ${tier.minutes} $has_data $ou_five")
+    out.push("$measurement $id ${tier.minutes} $has_data $ou_five")
     floats(mut out, [s.cov_bid, s.cov_ask, s.max_frac, s.half_life, s.drift_per_hour * tier.horizon])
     if best is .Some(q) {
         let buy = q.legs.buy
@@ -32,14 +32,14 @@ priv fn report(mut out: str, id: i64, tier: Tier, s: Stats, best: Option<Quote>)
 priv fn score(arch: Arithmetic) needs { std.sys.Stdio } fails { std.Malformed, std.Overflow, std.sys.IoError } {
     let input = Input {}
     let request = batch(mut input, arch)?
-    let out = "QFA1\n"
+    let out = "QFA2\n"
     let written: u64 = 0
-    for _ in 0..request.items {
+    for measurement in 0..request.items {
         let item = read_item(mut input)?
         let m = prepare(item, request.ctx)?
         for tier in request.tiers {
             let best = best_quote(m, item.limit, tier, request.ctx)
-            report(mut out, item.id, tier, m.stats, best)
+            report(mut out, measurement, item.id, tier, m.stats, best)
             if written + out.len() > 128 * 1024 * 1024 { fail std.Overflow {} }
             // Go drains stdout while writing stdin and discards partial
             // results unless this process exits successfully.

@@ -12,8 +12,9 @@ measured numbers and what each supports.
 - open a database for new output (`open_new`, written beside the final file as `path.part` and renamed by
   `finish` after `PRAGMA quick_check` by default; a caller may skip the check only when the part is a copy of a
   checked file and only its own rows were written), for editing (`open_edit`, write-ahead log), or for reading
-  (`open_read`); continue an unfinished new file with `reopen_new`; copy a file as an edit part with
-  `open_part_copy`;
+  (`open_read`); continue an unfinished new file with `reopen_new`; take a snapshot including committed WAL
+  pages with `open_part_copy` (both values of `force_copy` use SQLite backup). Pause writers until publication
+  and close all source connections before `finish`;
 - run statements (`exec`), transactions (`begin`, `commit`, `rollback`), prepared statements with null,
   integer, real, text and blob parameters (`prepare`, `bind_*` including `bind_f64`, `step`, `reset`,
   `finalize`), read columns as signed 64-bit integers, real numbers (`column_f64`), UTF-8 text or bytes,
@@ -27,7 +28,7 @@ measured numbers and what each supports.
 ## What it cannot do
 
 - share a connection or its statements between concurrent operations;
-- load SQLite extensions (`SQLITE_OMIT_LOAD_EXTENSION`), stream large blobs, use SQLite's backup API, or
+- load SQLite extensions (`SQLITE_OMIT_LOAD_EXTENSION`), stream large blobs, call SQLite's backup API directly, or
   register custom SQL functions;
 - change SQLite's compile options from Blood; they are fixed in `src/c/db_sqlite.c`;
 - avoid the C compiler and linker for its implementation.
@@ -72,7 +73,7 @@ what bsqlite does by default, and the one-row transactions then look many times 
 |---|---|---|
 | What it is | Blood wrapper over the vendored SQLite 3.53.3 C implementation through FFI | SQLite 3 file reader, SQL engine, rollback-journal and WAL writer in pure Blood |
 | Can do | SQLite's SQL surface with FTS5 enabled; opens new/edit/read files, atomic `open_new` with `finish` and `quick_check` by default, file cloning, prepared statements, typed/column insert helpers, raw handle for other C code | Reads SQLite 3 files and WAL/rollback journals; SELECT/VALUES/non-recursive WITH, joins, set operations, grouping/ordering/limits, aggregates with FILTER, window functions, scalar/JSON1/date-time functions, built-in `json_each`/`json_tree`, RETURNING, upserts, foreign keys, ALTER TABLE, triggers, views, `VACUUM`/`VACUUM MAIN`, limited FTS5, rollback-journal and WAL writes, C ABI and Wasm snapshot |
-| Cannot do | Share a connection between concurrent operations; load SQLite extensions; stream large blobs; use SQLite's backup API; register custom SQL functions; change compile options from Blood (they are fixed in `src/c/db_sqlite.c`); avoid the C compiler/linker | `WITH RECURSIVE`; RIGHT/FULL/NATURAL joins; `REGEXP`; `MATCH` outside non-negated FTS5 queries (including `NOT MATCH` and schema expressions); custom collations; virtual tables except restricted FTS5 and built-in `json_each`/`json_tree`; UTF-16; `VACUUM INTO` and `VACUUM` targets other than MAIN; ATTACH/DETACH; ANALYZE; EXPLAIN/EXPLAIN QUERY PLAN; ORDER BY inside aggregates; `json_group_array`, `json_group_object`, `json_pretty`, `jsonb_*`; general correlated subqueries beyond plain per-row SELECT projections; TEMP objects and trigger-body restrictions apply |
+| Cannot do | Share a connection between concurrent operations; load SQLite extensions; stream large blobs; call SQLite's backup API directly; register custom SQL functions; change compile options from Blood (they are fixed in `src/c/db_sqlite.c`); avoid the C compiler/linker | `WITH RECURSIVE`; RIGHT/FULL/NATURAL joins; `REGEXP`; `MATCH` outside non-negated FTS5 queries (including `NOT MATCH` and schema expressions); custom collations; virtual tables except restricted FTS5 and built-in `json_each`/`json_tree`; UTF-16; `VACUUM INTO` and `VACUUM` targets other than MAIN; ATTACH/DETACH; ANALYZE; EXPLAIN/EXPLAIN QUERY PLAN; ORDER BY inside aggregates; `json_group_array`, `json_group_object`, `json_pretty`, `jsonb_*`; general correlated subqueries beyond plain per-row SELECT projections; TEMP objects and trigger-body restrictions apply |
 | Write conditions | SQLite's own conditions and compiled options | Writes require UTF-8, schema format 4 or an empty file, usable size >= 480 and no auto-vacuum; unsupported schema objects such as expression indexes are refused. WAL frames per generation are capped at 262,144 (1 GiB at 4 KiB pages), and writers need a private directory with the documented sidecar/locking rules |
 | Concurrency and callers | Serialized SQLite, one owner per connection through statement and transaction cleanup | POSIX/Windows file locking for readers and one writer; C ABI (`bsqlite_*`, not SQLite's ABI) and Wasm snapshot without file access |
 
