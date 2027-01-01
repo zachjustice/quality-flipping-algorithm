@@ -1,0 +1,21 @@
+namespace spike
+
+priv fn roundtrip(value: i64) -> i64 needs { bloody_sqlite.DbFlat } fails { bloody_sqlite.DbError } {
+    let db = bloody_sqlite.Db.open_edit(":memory:")?
+    defer db.close_keep()?
+    db.exec("CREATE TABLE smoke(n INTEGER)")?
+    let stmt = db.prepare("INSERT INTO smoke VALUES (?) RETURNING n")?
+    defer stmt.finalize()?
+    stmt.bind_i64(1, value)?
+    if !stmt.step()? { return 0 }
+    let result = stmt.column_i64(0)
+    if stmt.step()? { return 0 }
+    result
+}
+
+@export("qfa_roundtrip")
+pub fn smoke(value: i64) -> i64 {
+    provide { bloody_sqlite.DbFlat } {
+        try { roundtrip(value)? } catch { bloody_sqlite.DbError { .. } => 0 }
+    }
+}

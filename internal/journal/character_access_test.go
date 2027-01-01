@@ -43,18 +43,21 @@ func TestFindSettlesAnExpiredRenewalGraceFirst(t *testing.T) {
 	a := newTestAccount(t, j, "acct-a")
 	primary := detectFirst(t, a, "11")
 	const paid, deadline = "acct-a-paid", int64(5_000)
-	for _, stmt := range []string{
-		`INSERT INTO characters (character_id, user_id, account_hash, display_name, membership, linked_at_ms)
-			VALUES (?2, ?1, 12, 'Paid', 'unknown', 20)`,
-		`UPDATE character_assignments SET ended_at_ms = 21 WHERE user_id = ?1 AND ended_at_ms IS NULL`,
-		`INSERT INTO character_slots (slot_id, user_id, kind, created_at_ms) VALUES ('paid-slot', ?1, 'purchased', 22)`,
-		`INSERT INTO character_assignments (assignment_id, user_id, slot_id, character_id, assigned_at_ms)
-			VALUES ('paid-assignment', ?1, 'paid-slot', ?2, 23)`,
-		`INSERT INTO billing_accounts (user_id, customer_id, subscription_id, subscription_status, interval, capacity,
+	for _, write := range []struct {
+		query string
+		args  []any
+	}{
+		{`INSERT INTO characters (character_id, user_id, account_hash, display_name, membership, linked_at_ms)
+			VALUES (?2, ?1, 12, 'Paid', 'unknown', 20)`, []any{"acct-a", paid}},
+		{`UPDATE character_assignments SET ended_at_ms = 21 WHERE user_id = ?1 AND ended_at_ms IS NULL`, []any{"acct-a"}},
+		{`INSERT INTO character_slots (slot_id, user_id, kind, created_at_ms) VALUES ('paid-slot', ?1, 'purchased', 22)`, []any{"acct-a"}},
+		{`INSERT INTO character_assignments (assignment_id, user_id, slot_id, character_id, assigned_at_ms)
+			VALUES ('paid-assignment', ?1, 'paid-slot', ?2, 23)`, []any{"acct-a", paid}},
+		{`INSERT INTO billing_accounts (user_id, customer_id, subscription_id, subscription_status, interval, capacity,
 			period_end_ms, stripe_period_end_ms, stripe_invoice_created, stripe_invoice_id, stripe_stage, grace_period_end_ms, grace_deadline_ms)
-			VALUES (?1, 'cus_test', 'sub_test', 'past_due', 'monthly', 1, 4000, 4000, 100, 'in_test', 1, 4000, ?3)`,
+			VALUES (?1, 'cus_test', 'sub_test', 'past_due', 'monthly', 1, 4000, 4000, 100, 'in_test', 1, 4000, ?2)`, []any{"acct-a", deadline}},
 	} {
-		if _, err := j.db.Exec(stmt, "acct-a", paid, deadline); err != nil {
+		if _, err := j.db.Exec(write.query, write.args...); err != nil {
 			t.Fatal(err)
 		}
 	}

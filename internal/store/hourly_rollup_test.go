@@ -6,6 +6,8 @@ import (
 	"path/filepath"
 	"reflect"
 	"testing"
+
+	"github.com/zachjustice/quality-flipping-algorithm/internal/sqlitedriver"
 )
 
 // seedDenseMarket writes hours of interleaved buckets for items 1..items,
@@ -209,7 +211,7 @@ func TestHourlyMetricsRetriesQuantileChangedAfterRollup(t *testing.T) {
 // production market.db was, and expects its first read to be complete.
 func TestHourlyMetricsRollupOnMarketDBWrittenBeforeIt(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "market.db")
-	db, err := sql.Open("sqlite", path)
+	db, err := sql.Open(sqlitedriver.Name, path)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -10,6 +10,8 @@ import (
 	"os"
 	"path/filepath"
 	"time"
+
+	"github.com/zachjustice/quality-flipping-algorithm/internal/sqlitedriver"
 )
 
 // This file is the whole journal-upgrade mechanism, deliberately the smallest
@@ -209,7 +211,7 @@ func backupJournal(journalPath string, stored int, spec schemaSpec) (string, err
 // frames included, into the empty file at path. It holds only a read
 // transaction, so concurrent writers proceed while it runs.
 func vacuumInto(ctx context.Context, journalPath, path string) error {
-	db, err := sql.Open("sqlite", journalPath+"?_busy_timeout=5000")
+	db, err := sql.Open(sqlitedriver.Name, journalPath+"?_busy_timeout=5000")
 	if err != nil {
 		return err
 	}
@@ -244,7 +246,7 @@ func checkBackup(path string, wantVersion int) error {
 }
 
 func checkBackupContext(ctx context.Context, path string, wantVersion int) error {
-	db, err := sql.Open("sqlite", path+"?_busy_timeout=5000")
+	db, err := sql.Open(sqlitedriver.Name, path+"?_busy_timeout=5000")
 	if err != nil {
 		return err
 	}
@@ -270,7 +272,7 @@ func checkBackupContext(ctx context.Context, path string, wantVersion int) error
 // other than the one the journal was inspected at: another process upgraded it
 // between this opener's version inspection and its backup.
 func copiedAtOtherVersion(path string, inspected int) (bool, error) {
-	db, err := sql.Open("sqlite", path+"?_busy_timeout=5000")
+	db, err := sql.Open(sqlitedriver.Name, path+"?_busy_timeout=5000")
 	if err != nil {
 		return false, err
 	}

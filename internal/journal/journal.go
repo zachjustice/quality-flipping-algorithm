@@ -98,7 +98,6 @@ package journal
 import (
 	"context"
 	"database/sql"
-	"database/sql/driver"
 	"errors"
 	"fmt"
 	"io"
@@ -108,7 +107,7 @@ import (
 	"path/filepath"
 	"time"
 
-	"modernc.org/sqlite"
+	"github.com/zachjustice/quality-flipping-algorithm/internal/sqlitedriver"
 )
 
 // DefaultJournalPath is where the operator ledger lives: journal.db
@@ -1010,7 +1009,7 @@ func (e *SchemaVersionError) Error() string {
 // physical connection. Rather than constrain the pool to a single
 // connection (which would serialize every query, including the read-heavy
 // tradelog web API that also opens this file), Open sets `_foreign_keys=on`
-// (and `_journal_mode=WAL`) in the DSN itself: modernc.org/sqlite applies
+// (and `_journal_mode=WAL`) in the DSN itself: the driver applies
 // DSN pragmas at physical-connection-open time, so every connection the
 // pool ever creates gets foreign_keys ON before this package's code can
 // touch it, not just the first one. With composite ownership keys that
@@ -1097,7 +1096,7 @@ func OpenExistingReadOnly(journalPath string) (*Journal, error) {
 		query.Set("immutable", "1")
 	}
 	u.RawQuery = query.Encode()
-	db, err := sql.Open("sqlite", u.String())
+	db, err := sql.Open(sqlitedriver.Name, u.String())
 	if err != nil {
 		cleanup()
 		return nil, fmt.Errorf("journal: read-only open %s: %w", journalPath, err)
@@ -1234,7 +1233,7 @@ func openWith(journalPath string, spec schemaSpec, opts ...Option) (*Journal, er
 		}
 	}
 
-	// modernc.org/sqlite accepts the bare filesystem path (optionally
+	// Either driver accepts the bare filesystem path (optionally
 	// prefixed "file:") followed by its own query-string pragmas; it does
 	// not URL-escape the path itself, so build the DSN by simple
 	// concatenation rather than through net/url (which would mangle a path
@@ -1244,7 +1243,7 @@ func openWith(journalPath string, spec schemaSpec, opts ...Option) (*Journal, er
 	// returns SQLITE_BUSY on the first contended write instead of waiting.
 	dsn := journalPath + "?_foreign_keys=on&_journal_mode=WAL&_busy_timeout=5000"
 
-	connector, err := sqlite.NewConnector(dsn)
+	connector, err := sqlitedriver.NewConnector(dsn)
 	if err != nil {
 		return nil, fmt.Errorf("journal: open %s: %w", journalPath, err)
 	}
@@ -1348,20 +1347,25 @@ func (j *Journal) initialize(spec schemaSpec) (upgradedFrom int, err error) {
 	// rebuild a parent table without ON DELETE CASCADE firing on its DROP (see
 	// upgradeStep). The pragma is a no-op inside a transaction, so it is set
 	// before BEGIN, and restored before this connection goes back to the pool.
+	// Its success proves nothing for the same reason: read it back both times.
+	var on int
+	defer func() {
+		// Never hand a connection with foreign keys off to the pool -- discard
+		// it instead. The initialization's own outcome stands.
+		_, restoreErr := conn.ExecContext(context.Background(), "PRAGMA foreign_keys = ON")
+		if restoreErr != nil || conn.QueryRowContext(context.Background(), "PRAGMA foreign_keys").Scan(&on) != nil || on != 1 {
+			discard(conn)
+		}
+	}()
 	if _, err := conn.ExecContext(ctx, "PRAGMA foreign_keys = OFF"); err != nil {
 		return 0, fmt.Errorf("journal: disable foreign keys for schema initialization: %w", err)
 	}
-	defer func() {
-		// SQLite ignores this pragma while a transaction is open, so a
-		// "successful" restore proves nothing: read it back, and never hand a
-		// connection with foreign keys off to the pool -- discard it instead.
-		// The initialization's own outcome stands.
-		var on int
-		_, restoreErr := conn.ExecContext(context.Background(), "PRAGMA foreign_keys = ON")
-		if restoreErr != nil || conn.QueryRowContext(context.Background(), "PRAGMA foreign_keys").Scan(&on) != nil || on != 1 {
-			_ = conn.Raw(func(any) error { return driver.ErrBadConn })
-		}
-	}()
+	if err := conn.QueryRowContext(ctx, "PRAGMA foreign_keys").Scan(&on); err != nil {
+		return 0, fmt.Errorf("journal: read foreign keys for schema initialization: %w", err)
+	}
+	if on != 0 {
+		return 0, errors.New("journal: foreign keys stayed on for schema initialization")
+	}
 
 	// The version read, fresh-schema creation and every upgrade step share one
 	// immediate transaction. IMMEDIATE serializes concurrent Open calls before
@@ -1373,7 +1377,7 @@ func (j *Journal) initialize(spec schemaSpec) (upgradedFrom int, err error) {
 		return 0, fmt.Errorf("journal: begin schema initialization: %w", err)
 	}
 	defer j.db.writes.leave()
-	if _, err := conn.ExecContext(ctx, "BEGIN IMMEDIATE"); err != nil {
+	if err := beginImmediate(ctx, conn); err != nil {
 		return 0, fmt.Errorf("journal: begin schema initialization: %w", err)
 	}
 	hold := holdWriteLock(requested)
@@ -1381,7 +1385,7 @@ func (j *Journal) initialize(spec schemaSpec) (upgradedFrom int, err error) {
 	defer func() { hold.release(committed) }()
 	defer func() {
 		if !committed {
-			_, _ = conn.ExecContext(context.Background(), "ROLLBACK")
+			rollback(conn)
 		}
 	}()
 
@@ -1505,7 +1509,7 @@ func createCurrentSchema(ctx context.Context, conn *sql.Conn) error {
 // unchanged.
 func inspectStoredVersion(journalPath string, spec schemaSpec) (int, error) {
 	ctx := context.Background()
-	db, err := sql.Open("sqlite", journalPath+"?_busy_timeout=5000")
+	db, err := sql.Open(sqlitedriver.Name, journalPath+"?_busy_timeout=5000")
 	if err != nil {
 		return 0, fmt.Errorf("journal: inspect %s: %w", journalPath, err)
 	}

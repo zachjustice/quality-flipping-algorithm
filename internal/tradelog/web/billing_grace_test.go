@@ -740,15 +740,19 @@ func TestAdviceObservesGraceExpiryAndRecoveryOnTheNextRequest(t *testing.T) {
 	advised := characterOf(recOwnerA)
 	now := nowMS()
 	deadline := now + 60_000
-	for _, stmt := range []string{
-		`UPDATE primary_characters SET character_id=?2 WHERE user_id=?1`,
-		`UPDATE character_assignments SET ended_at_ms=assigned_at_ms WHERE user_id=?1 AND ended_at_ms IS NULL`,
-		`INSERT INTO character_slots(slot_id,user_id,kind,created_at_ms) VALUES('e3420000-0000-4000-8000-0000000000a1',?1,'purchased',1)`,
-		`INSERT INTO character_assignments(assignment_id,user_id,slot_id,character_id,assigned_at_ms) VALUES('e3420000-0000-4000-8000-0000000000a2',?1,'e3420000-0000-4000-8000-0000000000a1',?3,2)`,
-		`INSERT INTO billing_accounts(user_id,customer_id,subscription_id,subscription_status,interval,capacity,period_end_ms,stripe_period_end_ms,stripe_invoice_created,stripe_invoice_id,stripe_stage,grace_period_end_ms,grace_deadline_ms)
-			VALUES(?1,'cus_test_advice','sub_test_advice','past_due','monthly',1,?4,?4,100,'in_test_renewal',1,?4,?5)`,
+	owner := string(recOwnerA)
+	for _, write := range []struct {
+		query string
+		args  []any
+	}{
+		{`UPDATE primary_characters SET character_id=?2 WHERE user_id=?1`, []any{owner, primary}},
+		{`UPDATE character_assignments SET ended_at_ms=assigned_at_ms WHERE user_id=?1 AND ended_at_ms IS NULL`, []any{owner}},
+		{`INSERT INTO character_slots(slot_id,user_id,kind,created_at_ms) VALUES('e3420000-0000-4000-8000-0000000000a1',?1,'purchased',1)`, []any{owner}},
+		{`INSERT INTO character_assignments(assignment_id,user_id,slot_id,character_id,assigned_at_ms) VALUES('e3420000-0000-4000-8000-0000000000a2',?1,'e3420000-0000-4000-8000-0000000000a1',?2,2)`, []any{owner, advised}},
+		{`INSERT INTO billing_accounts(user_id,customer_id,subscription_id,subscription_status,interval,capacity,period_end_ms,stripe_period_end_ms,stripe_invoice_created,stripe_invoice_id,stripe_stage,grace_period_end_ms,grace_deadline_ms)
+			VALUES(?1,'cus_test_advice','sub_test_advice','past_due','monthly',1,?2,?2,100,'in_test_renewal',1,?2,?3)`, []any{owner, now + 30*24*60*60*1000, deadline}},
 	} {
-		if _, err := db.Exec(stmt, string(recOwnerA), primary, advised, now+30*24*60*60*1000, deadline); err != nil {
+		if _, err := db.Exec(write.query, write.args...); err != nil {
 			t.Fatal(err)
 		}
 	}

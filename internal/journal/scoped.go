@@ -318,16 +318,17 @@ func withImmediateTxNoWait(ctx context.Context, db *journalDB, fn func(context.C
 	if err := conn.QueryRowContext(ctx, "PRAGMA busy_timeout").Scan(&busyTimeoutMs); err != nil {
 		return fmt.Errorf("journal: read busy timeout: %w", err)
 	}
-	if _, err := conn.ExecContext(ctx, "PRAGMA busy_timeout = 0"); err != nil {
-		return fmt.Errorf("journal: clear busy timeout: %w", err)
-	}
+	// Before the change, because one that reports an error may have applied.
 	defer func() {
 		var restored int
 		_, restoreErr := conn.ExecContext(context.Background(), fmt.Sprintf("PRAGMA busy_timeout = %d", busyTimeoutMs))
 		if restoreErr != nil || conn.QueryRowContext(context.Background(), "PRAGMA busy_timeout").Scan(&restored) != nil || restored != busyTimeoutMs {
-			_ = conn.Raw(func(any) error { return driver.ErrBadConn })
+			discard(conn)
 		}
 	}()
+	if _, err := conn.ExecContext(ctx, "PRAGMA busy_timeout = 0"); err != nil {
+		return fmt.Errorf("journal: clear busy timeout: %w", err)
+	}
 	return immediateTxOn(ctx, requested, conn, fn)
 }
 
@@ -335,7 +336,7 @@ func withImmediateTxNoWait(ctx context.Context, db *journalDB, fn func(context.C
 // the caller owns after it has joined the write queue. requested is when the
 // caller asked for the lock.
 func immediateTxOn(ctx context.Context, requested time.Time, conn *sql.Conn, fn func(context.Context, *sql.Conn) error) error {
-	if _, err := conn.ExecContext(ctx, "BEGIN IMMEDIATE"); err != nil {
+	if err := beginImmediate(ctx, conn); err != nil {
 		return fmt.Errorf("journal: begin transaction: %w", err)
 	}
 	hold := holdWriteLock(requested)
@@ -343,9 +344,7 @@ func immediateTxOn(ctx context.Context, requested time.Time, conn *sql.Conn, fn 
 	defer func() { hold.release(committed) }()
 	defer func() {
 		if !committed {
-			// context.Background(), not ctx: a cancelled ctx must still be
-			// able to roll back, or the write lock outlives the failure.
-			_, _ = conn.ExecContext(context.Background(), "ROLLBACK")
+			rollback(conn)
 		}
 	}()
 	if err := fn(ctx, conn); err != nil {
@@ -357,6 +356,36 @@ func immediateTxOn(ctx context.Context, requested time.Time, conn *sql.Conn, fn 
 	}
 	committed = true
 	return nil
+}
+
+// beginImmediate takes SQLite's write lock on conn, and leaves no transaction
+// open when it fails. The error alone does not show that: the reference driver
+// reports a context that ends during BEGIN even if BEGIN has succeeded. Busy
+// comes from SQLite, before it opens the transaction, so such a connection is
+// kept. No-wait writers get that answer routinely.
+func beginImmediate(ctx context.Context, conn *sql.Conn) error {
+	_, err := conn.ExecContext(ctx, "BEGIN IMMEDIATE")
+	if err != nil && !busyError(err) {
+		rollback(conn)
+	}
+	return err
+}
+
+// rollback ends the transaction conn's owner began with a statement. It takes
+// no context: a cancelled request must still be able to roll back, or the write
+// lock outlives the failure. Closing the connection rolls back too, so one that
+// reports an error is discarded. That includes a transaction that never began,
+// and one SQLite had already ended, which only the reference driver reports.
+func rollback(conn *sql.Conn) {
+	if _, err := conn.ExecContext(context.Background(), "ROLLBACK"); err != nil {
+		discard(conn)
+	}
+}
+
+// discard keeps conn from going back to the pool, for when its settings or its
+// transaction are in doubt. Its owner still closes it.
+func discard(conn *sql.Conn) {
+	_ = conn.Raw(func(any) error { return driver.ErrBadConn })
 }
 
 func joinColumns(cols []string) string {

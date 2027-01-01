@@ -5,6 +5,8 @@ import (
 	"database/sql"
 	"path/filepath"
 	"testing"
+
+	"github.com/zachjustice/quality-flipping-algorithm/internal/sqlitedriver"
 )
 
 func TestCheckReadyAnswersOnlyAtThisBuildsSchemaVersion(t *testing.T) {
@@ -20,7 +22,7 @@ func TestCheckReadyAnswersOnlyAtThisBuildsSchemaVersion(t *testing.T) {
 
 	// Another process restamping the file under a running server leaves its
 	// pool open on a schema this build does not understand.
-	other, err := sql.Open("sqlite", path)
+	other, err := sql.Open(sqlitedriver.Name, path)
 	if err != nil {
 		t.Fatal(err)
 	}

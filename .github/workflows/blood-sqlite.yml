@@ -1,0 +1,107 @@
+name: Blood SQLite candidate
+
+# Builds and tests flip on the Blood SQLite library (docs/blood-sqlite-release.md).
+# Apart from PR CI, so that the candidate can neither block nor enter a deploy:
+# deploy.yml calls pr-ci.yml and release.yml only, and assemble-release.py takes
+# artifacts of its own run only. No secrets.
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+    paths:
+      - 'tools/blood-sqlite/**'
+      - 'third_party/bloody-sqlite/**'
+      - 'internal/bloodsqlite/**'
+      - 'internal/sqlitedriver/**'
+      - 'internal/journal/**'
+      - 'internal/store/**'
+      - 'internal/bloodscore/worker/**'
+      - 'deploy/deploy-release.sh'
+      - 'docs/blood-sqlite-release.md'
+      - 'go.mod'
+      - 'go.sum'
+      - '.github/workflows/blood-sqlite.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: blood-sqlite-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  # P1 packs both releases. The other checks run the reference and the candidate
+  # against each other. F1 needs Docker on a Mac. G2, A3 and V4 end in a
+  # benchmark, which a shared runner cannot decide. P2 runs all of e2e twice, which
+  # PR CI has to split over eight runners.
+  check:
+    if: github.event.pull_request.draft != true
+    strategy:
+      fail-fast: false
+      matrix:
+        # The production system. Keep it equal to release.yml's build job.
+        os: [ubuntu-24.04]
+        check: [P1, A1, A2, A4, S2, F2, F3, F4, F5, F6, F7, F8, G1, V1, V2, V3, END]
+        include:
+          - { os: macos-15, check: A1 }
+          - { os: macos-15, check: G1 }
+          - { os: macos-15, check: V1 }
+          - { os: macos-15, check: END }
+    name: ${{ matrix.check }} (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+
+      - name: Set up Go
+        uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        with:
+          go-version-file: go.mod
+          cache-dependency-path: |
+            go.sum
+            e2e/go.sum
+
+      - name: Set up Node
+        if: matrix.check == 'P1'
+        uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
+        with:
+          node-version: '22'
+
+      # The checks are offline. They verify the archive before they unpack it.
+      - name: Fetch the Blood release and the Go modules
+        shell: bash
+        run: |
+          case "$RUNNER_OS" in
+            Linux) asset=blood-0.0.25-linux-x86_64.tar.gz ;;
+            macOS) asset=blood-0.0.25-macos-arm64.tar.gz ;;
+            *) exit 1 ;;
+          esac
+          mkdir -p .scratch/blood-sqlite
+          curl --fail --silent --show-error --location --retry 3 --output ".scratch/blood-sqlite/$asset" \
+            "https://github.com/anomalyco/blood/releases/download/v0.0.25/$asset"
+          go mod download
+          (cd e2e && go mod download)
+
+      - name: Install the emulator for the baseline CPU
+        if: matrix.check == 'P1'
+        run: sudo apt-get update -qq && sudo apt-get install -y --no-install-recommends qemu-user-static
+
+      - name: Run the check
+        shell: bash
+        env:
+          CHECK: ${{ matrix.check }}
+          # END has no releases to audit here. It still runs both suites.
+          ARGUMENT: ${{ matrix.check == 'END' && '--host' || '' }}
+        run: bash -euo pipefail "tools/blood-sqlite/checks/$CHECK.sh" ${ARGUMENT:+"$ARGUMENT"}
+
+      - name: Keep the releases
+        if: matrix.check == 'P1'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: blood-sqlite-releases
+          path: .scratch/blood-sqlite/P1/releases-linux-x86_64/
+          if-no-files-found: error
+          include-hidden-files: true
+          retention-days: 7

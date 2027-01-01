@@ -12,6 +12,8 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+
+	"github.com/zachjustice/quality-flipping-algorithm/internal/sqlitedriver"
 )
 
 // updateGolden regenerates testdata/schema_v{SchemaVersion}.sql.
@@ -121,7 +123,7 @@ func TestSchemaGoldenMatchesFreshJournal(t *testing.T) {
 // database yields the schema a fresh journal has.
 func TestSchemaGoldenIsExecutable(t *testing.T) {
 	_, golden := readGolden(t, SchemaVersion)
-	db, err := sql.Open("sqlite", filepath.Join(t.TempDir(), "golden.db"))
+	db, err := sql.Open(sqlitedriver.Name, filepath.Join(t.TempDir(), "golden.db"))
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -17,6 +17,7 @@ import (
 
 	"github.com/zachjustice/quality-flipping-algorithm/internal/auth"
 	"github.com/zachjustice/quality-flipping-algorithm/internal/billing"
+	"github.com/zachjustice/quality-flipping-algorithm/internal/sqlitedriver"
 )
 
 // The upgrade mechanism is exercised with a schemaSpec one version ahead of
@@ -121,7 +122,7 @@ func backupsOf(t *testing.T, journalPath string) []string {
 
 func userVersion(t *testing.T, path string) int {
 	t.Helper()
-	db, err := sql.Open("sqlite", path)
+	db, err := sql.Open(sqlitedriver.Name, path)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -220,7 +221,7 @@ func TestOpenOlderJournalBacksUpThenUpgrades(t *testing.T) {
 	if info, err := os.Stat(wantBackup); err != nil || info.Mode().Perm() != journalFileMode {
 		t.Errorf("backup mode = %v (%v), want %v: it holds password hashes", info.Mode().Perm(), err, journalFileMode)
 	}
-	bdb, err := sql.Open("sqlite", wantBackup)
+	bdb, err := sql.Open(sqlitedriver.Name, wantBackup)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -325,7 +326,7 @@ func TestCheckBackupRejectsWrongVersionAndCorruption(t *testing.T) {
 func TestNewerAndUnversionedJournalsAreRefusedUnchanged(t *testing.T) {
 	for name, prepare := range map[string]func(t *testing.T, path string){
 		"newer": func(t *testing.T, path string) {
-			db, err := sql.Open("sqlite", path)
+			db, err := sql.Open(sqlitedriver.Name, path)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -335,7 +336,7 @@ func TestNewerAndUnversionedJournalsAreRefusedUnchanged(t *testing.T) {
 			}
 		},
 		"unversioned and non-empty": func(t *testing.T, path string) {
-			db, err := sql.Open("sqlite", path)
+			db, err := sql.Open(sqlitedriver.Name, path)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -824,7 +825,7 @@ func TestPluginRecoveryRejectsCrossAccountTokenReferences(t *testing.T) {
 				seedV17Credentials(t, j.db.DB)
 			} else {
 				_, golden := readGolden(t, 17)
-				old, err := sql.Open("sqlite", journalPath+"?_foreign_keys=on")
+				old, err := sql.Open(sqlitedriver.Name, journalPath+"?_foreign_keys=on")
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -962,6 +963,54 @@ func rowDigest(t *testing.T, db *sql.DB, oldColumns map[string][]string, renames
 	return b.String()
 }
 
+// upgradeRewrites are the columns a step drops or changes on purpose, by the
+// version it upgrades from. A table without columns is dropped or emptied.
+var upgradeRewrites = map[int]map[string][]string{
+	19: {"plugin_sessions": {"client_id"}},
+	// Replays rendered before Characters existed are retired with their keys.
+	21: {"recommendations": {"request_key", "response_json"}},
+	36: {"user_preferences": nil, "recommendations": {"preferences_version"}},
+	// A hash without its key is cleared.
+	43: {"recommendations": {"request_hash"}},
+	// target_state replaces it.
+	46: {"billing_increases": {"target_superseded"}},
+	// The weekly cutover starts without the daily usage.
+	57: {"usage_windows": nil, "usage_ideas": nil, "usage_uses": nil, "usage_allocated_buys": nil},
+}
+
+// upgradeRenames maps the old names of tables and columns to today's. The one
+// rename so far is v15 to v16.
+func upgradeRenames(from int) map[string]string {
+	if from <= 15 {
+		return map[string]string{"runs": "recommendations", "run_id": "recommendation_id"}
+	}
+	return nil
+}
+
+// keptColumns lists, for db at version from, the columns whose values the
+// steps up to version to must keep, by their old names.
+func keptColumns(t *testing.T, db *sql.DB, from, to int) map[string][]string {
+	t.Helper()
+	renames := upgradeRenames(from)
+	kept := map[string][]string{}
+	for _, table := range tableNames(t, db) {
+		kept[table] = columnNames(t, db, table)
+		current := table
+		if n, ok := renames[table]; ok {
+			current = n
+		}
+		for step := from; step < to; step++ {
+			rewritten, ok := upgradeRewrites[step][current]
+			if ok && rewritten == nil {
+				delete(kept, table)
+				break
+			}
+			kept[table] = slices.DeleteFunc(kept[table], func(c string) bool { return slices.Contains(rewritten, c) })
+		}
+	}
+	return kept
+}
+
 // upgradeProblems builds a journal from the golden file of spec.version-1,
 // seeds representative rows, opens it with spec so the steps run, and returns
 // what is wrong: a result whose structure differs from a fresh journal's, or
@@ -980,7 +1029,7 @@ func upgradeProblems(t *testing.T, spec schemaSpec) (problems []string) {
 	}
 
 	path := filepath.Join(t.TempDir(), "journal.db")
-	db, err := sql.Open("sqlite", path+"?_foreign_keys=on&_journal_mode=WAL")
+	db, err := sql.Open(sqlitedriver.Name, path+"?_foreign_keys=on&_journal_mode=WAL")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -991,34 +1040,8 @@ func upgradeProblems(t *testing.T, spec schemaSpec) (problems []string) {
 		t.Fatal(err)
 	}
 	fixture(t, db)
-	oldColumns := map[string][]string{}
-	for _, table := range tableNames(t, db) {
-		oldColumns[table] = columnNames(t, db, table)
-	}
-	// The one rename so far is v15 to v16. A later step that
-	// renames something adds its own entries here, keyed by what it upgrades from.
-	var renames map[string]string
-	if from == 15 {
-		renames = map[string]string{"runs": "recommendations", "run_id": "recommendation_id"}
-	}
-	// v19 to v20 drops plugin_sessions.client_id, so the digest compares the
-	// columns that remain.
-	if from == 19 {
-		oldColumns["plugin_sessions"] = slices.DeleteFunc(oldColumns["plugin_sessions"], func(c string) bool { return c == "client_id" })
-	}
-	// v46 to v47 replaces billing_increases.target_superseded with target_state.
-	if from == 46 {
-		oldColumns["billing_increases"] = slices.DeleteFunc(oldColumns["billing_increases"], func(c string) bool { return c == "target_superseded" })
-	}
-	if from == 36 {
-		delete(oldColumns, "user_preferences")
-		oldColumns["recommendations"] = slices.DeleteFunc(oldColumns["recommendations"], func(c string) bool { return c == "preferences_version" })
-	}
-	if from == 57 {
-		for _, table := range []string{"usage_windows", "usage_ideas", "usage_uses", "usage_allocated_buys"} {
-			delete(oldColumns, table)
-		}
-	}
+	renames := upgradeRenames(from)
+	oldColumns := keptColumns(t, db, from, spec.version)
 	before := rowDigest(t, db, oldColumns, nil)
 	beforeSeq := autoincrementCounters(t, db, renames)
 	if err := db.Close(); err != nil {
@@ -1111,7 +1134,7 @@ func TestUpgradeFromPreviousGolden(t *testing.T) {
 
 func TestUpgradeKeepsUnsentIncreaseForStripeCheck(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "journal.db")
-	db, err := sql.Open("sqlite", path)
+	db, err := sql.Open(sqlitedriver.Name, path)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1166,7 +1189,7 @@ func TestUpgradeKeepsUnsentIncreaseForStripeCheck(t *testing.T) {
 // upgrade demotes one to pending and leaves a verified one active.
 func TestUpgradeToV40DemotesAnUnverifiedActiveAccount(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "journal.db")
-	db, err := sql.Open("sqlite", path)
+	db, err := sql.Open(sqlitedriver.Name, path)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1210,7 +1233,7 @@ func TestUpgradeToV40DemotesAnUnverifiedActiveAccount(t *testing.T) {
 // leaves known states alone.
 func TestUpgradeToV41GivesAnEmptyStateOfferItsOpenState(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "journal.db")
-	db, err := sql.Open("sqlite", path)
+	db, err := sql.Open(sqlitedriver.Name, path)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1268,7 +1291,7 @@ func TestUpgradeToV41RefusesAnOfferItCannotRepair(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			path := filepath.Join(t.TempDir(), "journal.db")
-			db, err := sql.Open("sqlite", path)
+			db, err := sql.Open(sqlitedriver.Name, path)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -1432,7 +1455,7 @@ func TestUpgradeThatLeavesAnOrphanRollsBack(t *testing.T) {
 func TestPreexistingForeignKeyViolationDoesNotBlockUpgrade(t *testing.T) {
 	captureNotice(t)
 	path := currentJournalWithRow(t)
-	raw, err := sql.Open("sqlite", path) // foreign keys default off here
+	raw, err := sql.Open(sqlitedriver.Name, path) // foreign keys default off here
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1463,7 +1486,7 @@ func TestUpgradeThatAddsAnOrphanInAWithoutRowidTableRollsBack(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	raw, err := sql.Open("sqlite", path)
+	raw, err := sql.Open(sqlitedriver.Name, path)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1489,7 +1512,7 @@ func TestUpgradeV13ToV14BackfillsAdoptedOffersAndEnforcesTheNewChecks(t *testing
 	captureNotice(t)
 	_, golden := readGolden(t, 13)
 	path := filepath.Join(t.TempDir(), "journal.db")
-	db, err := sql.Open("sqlite", path+"?_foreign_keys=on&_journal_mode=WAL")
+	db, err := sql.Open(sqlitedriver.Name, path+"?_foreign_keys=on&_journal_mode=WAL")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1598,7 +1621,7 @@ func TestUpgradeToV42EnforcesTheExpiredGraceInvariant(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			path := filepath.Join(t.TempDir(), "journal.db")
-			db, err := sql.Open("sqlite", path)
+			db, err := sql.Open(sqlitedriver.Name, path)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -1651,7 +1674,7 @@ func TestUpgradeToV43RefusesAnOpenAssignmentOnARetiredSlot(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			path := filepath.Join(t.TempDir(), "journal.db")
-			db, err := sql.Open("sqlite", path)
+			db, err := sql.Open(sqlitedriver.Name, path)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -1708,7 +1731,7 @@ const (
 func v43JournalWithRequests(t *testing.T, requests map[int64][2]string) string {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "journal.db")
-	db, err := sql.Open("sqlite", path)
+	db, err := sql.Open(sqlitedriver.Name, path)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1869,7 +1892,7 @@ func TestV44RequestPairCheckCatchesALossyUpgrade(t *testing.T) {
 
 func TestUpgradeToV47RecordsEachIncreaseTargetDisposition(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "journal.db")
-	db, err := sql.Open("sqlite", path)
+	db, err := sql.Open(sqlitedriver.Name, path)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1926,7 +1949,7 @@ func TestUpgradeToV48RefusesRetiringAnAssignedSlot(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			path := filepath.Join(t.TempDir(), "journal.db")
-			db, err := sql.Open("sqlite", path)
+			db, err := sql.Open(sqlitedriver.Name, path)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -1975,7 +1998,7 @@ func TestUpgradeToV48RefusesRetiringAnAssignedSlot(t *testing.T) {
 // leaves every other status's payload alone.
 func TestUpgradeToV49ClearsAPendingAccountsVerification(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "journal.db")
-	db, err := sql.Open("sqlite", path)
+	db, err := sql.Open(sqlitedriver.Name, path)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -2025,7 +2048,7 @@ func TestUpgradeToV50KeepsEachConsumptionInsideItsInterval(t *testing.T) {
 	seed := func(t *testing.T, actions string) string {
 		t.Helper()
 		path := filepath.Join(t.TempDir(), "journal.db")
-		db, err := sql.Open("sqlite", path)
+		db, err := sql.Open(sqlitedriver.Name, path)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -2084,7 +2107,7 @@ func TestUpgradeToV51BoundsPluginAuthorizationTiming(t *testing.T) {
 	seed := func(t *testing.T, rows string) string {
 		t.Helper()
 		path := filepath.Join(t.TempDir(), "journal.db")
-		db, err := sql.Open("sqlite", path)
+		db, err := sql.Open(sqlitedriver.Name, path)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -2140,7 +2163,7 @@ func TestUpgradeToV51BoundsPluginAuthorizationTiming(t *testing.T) {
 
 func TestUpgradeToV52KeepsRecoveriesInsideTheirSession(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "journal.db")
-	db, err := sql.Open("sqlite", path)
+	db, err := sql.Open(sqlitedriver.Name, path)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -2185,7 +2208,7 @@ func TestUpgradeToV53RefusesASkipLinkedToAnOffer(t *testing.T) {
 	seed := func(t *testing.T, action string) string {
 		t.Helper()
 		path := filepath.Join(t.TempDir(), "journal.db")
-		db, err := sql.Open("sqlite", path)
+		db, err := sql.Open(sqlitedriver.Name, path)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -2238,7 +2261,7 @@ func TestUpgradeToV55RequiresADistinctCountedPairingTarget(t *testing.T) {
 	seed := func(t *testing.T, rows string) string {
 		t.Helper()
 		path := filepath.Join(t.TempDir(), "journal.db")
-		db, err := sql.Open("sqlite", path)
+		db, err := sql.Open(sqlitedriver.Name, path)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -2298,7 +2321,7 @@ func TestUpgradeToV55RequiresADistinctCountedPairingTarget(t *testing.T) {
 // Simulate a legacy journal after an INSERT OR REPLACE of a counted target.
 func TestUpgradeToV55RejectsReplacedPairingTarget(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "journal.db")
-	db, err := sql.Open("sqlite", path)
+	db, err := sql.Open(sqlitedriver.Name, path)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -2334,7 +2357,7 @@ func TestUpgradeToV55RejectsReplacedPairingTarget(t *testing.T) {
 
 func TestUpgradeToV55RejectsOfferKeyReplacement(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "journal.db")
-	db, err := sql.Open("sqlite", path)
+	db, err := sql.Open(sqlitedriver.Name, path)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -2380,7 +2403,7 @@ func TestUpgradeToV55RejectsOfferKeyReplacement(t *testing.T) {
 
 func TestV55PurchaseReplayBindsLiveContext(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "journal.db")
-	raw, err := sql.Open("sqlite", path)
+	raw, err := sql.Open(sqlitedriver.Name, path)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -2454,7 +2477,7 @@ func TestV55PurchaseReplayBindsLiveContext(t *testing.T) {
 
 func TestUpgradeToV57KeepsHistoryButRejectsUnboundReplay(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "journal.db")
-	db, err := sql.Open("sqlite", path)
+	db, err := sql.Open(sqlitedriver.Name, path)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -2504,7 +2527,7 @@ func TestUpgradeToV57KeepsHistoryButRejectsUnboundReplay(t *testing.T) {
 
 func TestUpgradeAsksForAPasswordOnLinksIssuedBeforeSignupsWereBound(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "journal.db")
-	db, err := sql.Open("sqlite", path)
+	db, err := sql.Open(sqlitedriver.Name, path)
 	if err != nil {
 		t.Fatal(err)
 	}

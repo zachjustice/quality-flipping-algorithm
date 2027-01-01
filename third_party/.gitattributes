@@ -1,0 +1,2 @@
+# Preserve the upstream amalgamation, including its trailing whitespace.
+bloody-sqlite/vendor/sqlite/sqlite3.[ch] -text -whitespace

@@ -35,11 +35,11 @@ func newUsageFixture(t *testing.T) *usageFixture {
 func assignSlot(t *testing.T, j *Journal, userID, characterID, kind string) {
 	t.Helper()
 	slot := characterID + "-slot"
-	for _, stmt := range []string{
-		`INSERT INTO character_slots (slot_id, user_id, kind, created_at_ms) VALUES (?1, ?2, ?3, 0)`,
-		`INSERT INTO character_assignments (assignment_id, user_id, slot_id, character_id, assigned_at_ms) VALUES (?1, ?2, ?1, ?4, 0)`,
+	for _, row := range []struct{ insert, last string }{
+		{`INSERT INTO character_slots (slot_id, user_id, kind, created_at_ms) VALUES (?1, ?2, ?3, 0)`, kind},
+		{`INSERT INTO character_assignments (assignment_id, user_id, slot_id, character_id, assigned_at_ms) VALUES (?1, ?2, ?1, ?3, 0)`, characterID},
 	} {
-		if _, err := j.db.Exec(stmt, slot, userID, kind, characterID); err != nil {
+		if _, err := j.db.Exec(row.insert, slot, userID, row.last); err != nil {
 			t.Fatalf("assign %s slot: %v", kind, err)
 		}
 	}

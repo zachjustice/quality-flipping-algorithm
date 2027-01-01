@@ -17,6 +17,7 @@ import (
 	"github.com/zachjustice/quality-flipping-algorithm/internal/deletionledger"
 	"github.com/zachjustice/quality-flipping-algorithm/internal/journal"
 	"github.com/zachjustice/quality-flipping-algorithm/internal/journalbackup"
+	"github.com/zachjustice/quality-flipping-algorithm/internal/sqlitedriver"
 )
 
 const (
@@ -45,14 +46,17 @@ type restoreFixture struct {
 // value is derived from the id, so a sentinel check can name them all.
 func seedRestoreAccount(t *testing.T, path string, userID auth.UserID, role string) []string {
 	t.Helper()
-	db, err := sql.Open("sqlite", path+"?_foreign_keys=on")
+	db, err := sql.Open(sqlitedriver.Name, path+"?_foreign_keys=on")
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer db.Close()
-	for _, stmt := range []string{
-		`INSERT INTO users(user_id,email,email_key,display_name,status,role,email_verified_at_ms,created_at_ms,updated_at_ms)
+	if _, err := db.Exec(`INSERT INTO users(user_id,email,email_key,display_name,status,role,email_verified_at_ms,created_at_ms,updated_at_ms)
 			VALUES(?1,'sentinel-'||?1||'@example.com','sentinel-'||?1||'@example.com','Sentinel '||?1,'active',?2,1,1,1)`,
+		string(userID), role); err != nil {
+		t.Fatalf("seed %s: %v", userID, err)
+	}
+	for _, stmt := range []string{
 		`INSERT INTO password_credentials(user_id,password_hash,changed_at_ms) VALUES(?1,'hash-'||?1,1)`,
 		`INSERT INTO plugin_devices(device_id,user_id,name,created_at_ms) VALUES(?1||'-dev',?1,'laptop',1)`,
 		`INSERT INTO browser_sessions(session_id,user_id,token_hash,data,created_at_ms,last_seen_at_ms,expires_at_ms,authenticated_at_ms,user_agent_label)
@@ -67,7 +71,7 @@ func seedRestoreAccount(t *testing.T, path string, userID auth.UserID, role stri
 		`INSERT INTO plugin_authorizations(request_id,client_id,redirect_uri,code_challenge,scope,state,device_name,user_id,device_id,status,created_at_ms,request_expires_at_ms,decided_at_ms,code_hash,code_expires_at_ms)
 			VALUES(?1||'-auth','flip-runelite','http://127.0.0.1/cb','challenge','all','state','laptop',?1,?1||'-dev','approved',1,9999999999999,2,?1||'-code',9999999999999)`,
 	} {
-		if _, err := db.Exec(stmt, string(userID), role); err != nil {
+		if _, err := db.Exec(stmt, string(userID)); err != nil {
 			t.Fatalf("seed %s: %s: %v", userID, stmt, err)
 		}
 	}
@@ -98,7 +102,7 @@ func newRestoreFixture(t *testing.T) restoreFixture {
 	f := restoreFixture{backupFixture: newBackupFixture(t)}
 	f.secrets = append(f.secrets, seedRestoreAccount(t, f.journalPath, restoreDeleted, "user")...)
 	f.secrets = append(f.secrets, seedRestoreAccount(t, f.journalPath, restoreKept, "admin")...)
-	db, err := sql.Open("sqlite", f.journalPath)
+	db, err := sql.Open(sqlitedriver.Name, f.journalPath)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -167,7 +171,7 @@ func fileBytes(t *testing.T, path string) []byte {
 
 func restoredCount(t *testing.T, path, query string, args ...any) int {
 	t.Helper()
-	db, err := sql.Open("sqlite", path)
+	db, err := sql.Open(sqlitedriver.Name, path)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -198,7 +202,7 @@ func TestRestoreCheckReappliesNewerReceiptsAndRetiresEveryCredential(t *testing.
 	if _, err := os.Stat(f.destination + "-wal"); !os.IsNotExist(err) {
 		t.Errorf("destination has a WAL beside it: %v", err)
 	}
-	db, err := sql.Open("sqlite", f.destination)
+	db, err := sql.Open(sqlitedriver.Name, f.destination)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -312,7 +316,7 @@ func journalArtifact(t *testing.T, f restoreFixture, path string, version int, r
 func alteredJournal(t *testing.T, f restoreFixture, stmts ...string) string {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "journal.db")
-	db, err := sql.Open("sqlite", f.journalPath)
+	db, err := sql.Open(sqlitedriver.Name, f.journalPath)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -320,7 +324,7 @@ func alteredJournal(t *testing.T, f restoreFixture, stmts ...string) string {
 		t.Fatal(err)
 	}
 	db.Close()
-	db, err = sql.Open("sqlite", path)
+	db, err = sql.Open(sqlitedriver.Name, path)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -423,7 +427,7 @@ func TestRestoreCheckUpgradesAnOlderSchemaThroughTheNormalOpenPath(t *testing.T)
 		t.Fatal(err)
 	}
 	path := filepath.Join(t.TempDir(), "journal.db")
-	db, err := sql.Open("sqlite", path)
+	db, err := sql.Open(sqlitedriver.Name, path)
 	if err != nil {
 		t.Fatal(err)
 	}

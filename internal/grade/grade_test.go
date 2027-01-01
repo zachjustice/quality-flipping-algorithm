@@ -11,11 +11,10 @@ import (
 	"strconv"
 	"testing"
 
-	_ "modernc.org/sqlite"
-
 	"github.com/zachjustice/quality-flipping-algorithm/internal/auth"
 	"github.com/zachjustice/quality-flipping-algorithm/internal/config"
 	"github.com/zachjustice/quality-flipping-algorithm/internal/journal"
+	"github.com/zachjustice/quality-flipping-algorithm/internal/sqlitedriver"
 	"github.com/zachjustice/quality-flipping-algorithm/internal/store"
 )
 
@@ -776,7 +775,7 @@ func seedOffer(t *testing.T, journalPath, uuid string) {
 // be measured against a row the real import path could never have written.
 func openJournalFile(t *testing.T, journalPath string) *sql.DB {
 	t.Helper()
-	db, err := sql.Open("sqlite", journalPath+"?_foreign_keys=on&_busy_timeout=5000")
+	db, err := sql.Open(sqlitedriver.Name, journalPath+"?_foreign_keys=on&_busy_timeout=5000")
 	if err != nil {
 		t.Fatalf("open journal file: %v", err)
 	}

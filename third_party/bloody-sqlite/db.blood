@@ -1,0 +1,638 @@
+/// SQLite without garbage for the memory manager: a connection (`Db`) and a statement (`Stmt`) are linear, and each
+/// must be closed on every path. The C side is src/c/db_flat.c; this file says what the calls mean. Texts and bytes
+/// read from the database are copied.
+namespace bloody_sqlite
+
+/// SQLite failures carry the full extended code. Bit 31 tags wrapper errors.
+/// Diagnostic text can contain user data and must stay inside the driver.
+pub struct DbError { code: u32, text: str }
+
+/// Zero means the failure did not come from SQLite.
+pub fn primary_code(code: u32) -> u32 {
+    if code >= 0x8000_0000 { return 0 }
+    code % 256
+}
+
+pub fn wrapper_code(code: u32) -> u32 {
+    if code < 0x8000_0000 { return 0 }
+    code - 0x8000_0000
+}
+
+pub fn wrapper_error(id: u32, text: str) -> DbError {
+    DbError { code: 0x8000_0000 + id, text: text.clone() }
+}
+
+pub fn is_contention(code: u32) -> bool {
+    let primary = primary_code(code)
+    primary == 5 || primary == 6
+}
+
+/// The C functions of src/c/db_flat.c. Handles are numbers (0 is none); texts and bytes are (pointer, length) pairs.
+/// Keep DbFlat non-shareable. One owner uses the connection and its statements through cleanup.
+extern service DbFlat {
+    fn request(timeout_ms: u32) -> u64 = "bsq_request"
+    fn cancel(id: u64) -> u32 = "bsq_cancel"
+    fn release(id: u64) -> u32 = "bsq_release"
+    fn open_request(id: u64, path: [u8], mode: u32, wal: u32, sync: u32, fk: u32, busy_ms: u32, mut err: [u8]) -> u64 = "bsq_open_request"
+    fn exec_request(id: u64, h: u64, sql: [u8], mut err: [u8]) -> u32 = "bsq_exec_request"
+    fn prepare_request(id: u64, h: u64, sql: [u8], mut err: [u8]) -> u64 = "bsq_prepare_request"
+    fn step_request(id: u64, s: u64, mut err: [u8]) -> u32 = "bsq_step_request"
+    fn version(mut out: [u8]) -> u32 = "bsq_version"
+    fn error_code(err: [u8]) -> u32 = "bsq_error_code"
+    fn open(path: [u8], mode: u32, mut err: [u8]) -> u64 = "bsq_open"
+    fn open_options(path: [u8], mode: u32, wal: u32, sync: u32, fk: u32, busy_ms: u32, mut err: [u8]) -> u64 = "bsq_open_options"
+    fn close(h: u64, mut err: [u8]) -> u32 = "bsq_close"
+    fn in_transaction(h: u64) -> u32 = "bsq_in_transaction"
+    fn has_statements(h: u64, active: u32) -> u32 = "bsq_has_statements"
+    fn run_write(id: u64, s: u64, consume: u32, mut result: [i64], mut err: [u8]) -> u32 = "bsq_run_write"
+    fn exec(h: u64, sql: [u8], mut err: [u8]) -> u32 = "bsq_exec"
+    fn prepare(h: u64, sql: [u8], mut err: [u8]) -> u64 = "bsq_prepare"
+    fn finalize(s: u64, mut err: [u8]) -> u32 = "bsq_finalize"
+    fn reset(s: u64, mut err: [u8]) -> u32 = "bsq_reset"
+    fn step(s: u64, mut err: [u8]) -> u32 = "bsq_step"
+    fn parameter_count(s: u64) -> u32 = "bsq_parameter_count"
+    fn clear_bindings(s: u64, mut err: [u8]) -> u32 = "bsq_clear_bindings"
+    fn bind_null(s: u64, i: u32, mut err: [u8]) -> u32 = "bsq_bind_null"
+    fn bind_i64(s: u64, i: u32, v: i64, mut err: [u8]) -> u32 = "bsq_bind_i64"
+    fn bind_f64(s: u64, i: u32, v: f64, mut err: [u8]) -> u32 = "bsq_bind_f64"
+    fn bind_text(s: u64, i: u32, v: [u8], mut err: [u8]) -> u32 = "bsq_bind_text"
+    fn bind_bytes(s: u64, i: u32, v: [u8], mut err: [u8]) -> u32 = "bsq_bind_bytes"
+    fn column_count(s: u64) -> u32 = "bsq_column_count"
+    fn column_type(s: u64, c: u32, mut err: [u8]) -> u32 = "bsq_column_type"
+    fn column_i64(s: u64, c: u32, mut err: [u8]) -> i64 = "bsq_column_i64"
+    fn column_f64(s: u64, c: u32, mut err: [u8]) -> f64 = "bsq_column_f64"
+    fn changes(h: u64) -> u64 = "bsq_changes"
+    fn last_rowid(h: u64) -> i64 = "bsq_last_rowid"
+    fn column_bytes(s: u64, c: u32, mut out: [u8], mut err: [u8]) -> u32 = "bsq_column_bytes"
+    fn insert_u32(h: u64, sql: [u8], ncols: u32, v: [u32], mut err: [u8]) -> u32 = "bsq_insert_u32"
+    fn insert_i64(h: u64, sql: [u8], ncols: u32, v: [i64], mut err: [u8]) -> u32 = "bsq_insert_i64"
+    fn insert_text(h: u64, sql: [u8], bytes: [u8], offs: [u32], mut err: [u8]) -> u32 = "bsq_insert_text"
+    fn clone(src: [u8], dst: [u8], force_copy: u32, mut err: [u8]) -> u32 = "bsq_clone"
+}
+
+/// One monotonic budget from creation through all calls, including row
+/// iteration. Zero expires immediately. Expiry satisfies is_deadline(code).
+/// Explicit cancellation returns SQLITE_INTERRUPT (9). Share only the
+/// cancellation ID. Use ordinary reset, finalize and rollback for cleanup.
+/// Request operations reject PRAGMA assignments whose prepare-time effects
+/// cannot be restored by the driver, such as changing temp_store.
+pub linear struct Request { priv id: u64 }
+
+pub fn Request.start(timeout_ms: u32) -> Request needs { DbFlat } fails { DbError } {
+    let id = DbFlat.request(timeout_ms)
+    if id == 0 { fail wrapper_error(1011, "cannot allocate request") }
+    Request { id }
+}
+
+pub fn Request.cancel_id(r: Request) -> u64 { r.id }
+
+/// False if the owner already released the request.
+pub fn cancel_request(id: u64) -> bool needs { DbFlat } { DbFlat.cancel(id) != 0 }
+
+pub fn Request.release(move r: Request) needs { DbFlat } {
+    let Request { id } = move r
+    let released = DbFlat.release(id)
+    assert released == 1
+}
+
+pub fn is_deadline(code: u32) -> bool { wrapper_code(code) == 1010 }
+
+/// An open database. Ends with `Db.close` or, for a file made with `open_new`, `Db.finish`.
+pub linear struct Db {
+    priv handle: u64
+    /// The name a finished new file gets. Empty for ordinary opens.
+    priv path: str
+    /// The file beside a new one, `path.part`, until `finish`. Empty for ordinary opens.
+    priv part: str
+}
+
+/// A prepared statement. Ends with `Stmt.finalize`.
+pub linear struct Stmt {
+    priv handle: u64
+}
+
+/// The first four bytes hold the native code. The rest is bounded, NUL-terminated text.
+priv fn error_text(err: [u8]) -> str {
+    let end: u64 = 4
+    while end < err.len() && err[end] != 0 { end += 1 }
+    std.text.from_utf8_slice(err[4..end]) ?? "error text is not UTF-8"
+}
+
+priv fn check_rc(rc: u32, err: [u8]) fails { DbError } {
+    if rc != 0 { fail DbError { code: rc, text: error_text(err) } }
+}
+
+/// The bytes of a column, copied: a small buffer first, a larger one when the value does not fit it.
+priv fn column_vec(s: u64, c: u32) -> Vec<u8> needs { DbFlat } fails { DbError } {
+    let err: [u8; 516] = [0; 516]
+    let small: [u8; 256] = [0; 256]
+    let n = DbFlat.column_bytes(s, c, mut small, mut err).to_u64()
+    check_rc(DbFlat.error_code(err), err)?
+    if n <= 256 { return small[0..n].to_vec() }
+    let big: Vec<u8> = std.Vec.filled<u8>(n, 0)
+    let _ = DbFlat.column_bytes(s, c, mut big, mut err)
+    check_rc(DbFlat.error_code(err), err)?
+    big
+}
+
+/// Only Create may create a missing file or request a change to WAL.
+/// Immutable requires a self-contained snapshot with no WAL that will stay
+/// unchanged until close. LiveReadOnly follows commits in the WAL.
+@derive(Copy)
+pub enum OpenMode { Create, ExistingReadWrite, LiveReadOnly, Immutable }
+
+// DbFlat reserves mode 2 for disposable parts, outside OpenOptions.
+priv const PART_MODE: u32 = 2
+
+priv fn mode_code(mode: OpenMode) -> u32 {
+    match mode {
+        .Create => 0,
+        .LiveReadOnly => 1,
+        .ExistingReadWrite => 3,
+        .Immutable => 4,
+    }
+}
+
+priv fn open_at(path: str, mode: u32) -> u64 needs { DbFlat } fails { DbError } {
+    let err: [u8; 516] = [0; 516]
+    let h = DbFlat.open(std.bytes.of_str(path), mode, mut err)
+    if h == 0 { fail DbError { code: DbFlat.error_code(err), text: error_text(err) } }
+    h
+}
+
+// Validate before any filesystem operation, including stale part removal.
+priv fn part_path(path: str) -> str fails { DbError } {
+    let bytes = std.bytes.of_str(path)
+    let i: u64 = 0
+    while i < bytes.len() {
+        if bytes[i] == 0 { fail wrapper_error(1001, "NUL in part path") }
+        i += 1
+    }
+    "${path}.part"
+}
+
+/// A new file at `path`. It is written as `path.part` beside it and renamed over `path` by `finish`, so readers see
+/// the old file, or the new one whole. A `path.part` left by a run that did not finish is removed first.
+pub fn Db.open_new(path: str) -> Db needs { DbFlat, std.sys.Fs } fails { DbError, std.sys.IoError } {
+    let part = part_path(path)?
+    if std.sys.Fs.exists(part)? { std.sys.Fs.remove(part)? }
+    let h = open_at(part, PART_MODE)?
+    Db { handle: h, path: path.clone(), part }
+}
+
+/// A false wal leaves the current journal mode unchanged. Synchronous uses
+/// SQLite levels 1 (NORMAL), 2 (FULL) or 3 (EXTRA). Only part files use OFF.
+pub struct OpenOptions {
+    mode: OpenMode
+    wal: bool
+    synchronous: u32
+    foreign_keys: bool
+    busy_ms: u32
+}
+
+/// Pass a literal filesystem path. The mode determines SQLite's access flags.
+pub fn Db.open_with(path: str, options: OpenOptions) -> Db needs { DbFlat } fails { DbError } {
+    let err: [u8; 516] = [0; 516]
+    let mode = mode_code(options.mode)
+    let wal: u32 = if options.wal { 1 } else { 0 }
+    let fk: u32 = if options.foreign_keys { 1 } else { 0 }
+    let h = DbFlat.open_options(std.bytes.of_str(path), mode, wal, options.synchronous, fk, options.busy_ms, mut err)
+    if h == 0 { fail DbError { code: DbFlat.error_code(err), text: error_text(err) } }
+    Db { handle: h, path: "", part: "" }
+}
+
+pub fn Request.open_with(r: Request, path: str, options: OpenOptions) -> Db needs { DbFlat } fails { DbError } {
+    let err: [u8; 516] = [0; 516]
+    let wal: u32 = if options.wal { 1 } else { 0 }
+    let fk: u32 = if options.foreign_keys { 1 } else { 0 }
+    let h = DbFlat.open_request(r.id, std.bytes.of_str(path), mode_code(options.mode), wal, options.synchronous, fk, options.busy_ms, mut err)
+    if h == 0 { fail DbError { code: DbFlat.error_code(err), text: error_text(err) } }
+    Db { handle: h, path: "", part: "" }
+}
+
+/// A late signal preserves a completed commit. A cancelled script can have
+/// committed earlier statements, so never replay it automatically.
+pub fn Request.exec(r: Request, db: Db, sql: str) needs { DbFlat } fails { DbError } {
+    let err: [u8; 516] = [0; 516]
+    check_rc(DbFlat.exec_request(r.id, db.handle, std.bytes.of_str(sql), mut err), err)?
+}
+
+/// Keep session settings and transaction state stable between prepare and
+/// step. Prepare a fresh statement for each assignment.
+/// Changes to busy_timeout, synchronous, cache_size, wal_autocheckpoint
+/// and flag PRAGMAs such as foreign_keys are deferred until the first
+/// successful step (row or done). Finalizing without stepping or cancelling
+/// before that step leaves the settings intact.
+pub fn Request.prepare(r: Request, db: Db, sql: str) -> Stmt needs { DbFlat } fails { DbError } {
+    let err: [u8; 516] = [0; 516]
+    let s = DbFlat.prepare_request(r.id, db.handle, std.bytes.of_str(sql), mut err)
+    if s == 0 { fail DbError { code: DbFlat.error_code(err), text: error_text(err) } }
+    Stmt { handle: s }
+}
+
+/// Continue a write with RETURNING until false or the first error, even if
+/// cancelled between rows. Finalizing a paused write can commit it.
+pub fn Request.step(r: Request, s: Stmt) -> bool needs { DbFlat } fails { DbError } {
+    let err: [u8; 516] = [0; 516]
+    let rc = DbFlat.step_request(r.id, s.handle, mut err)
+    if rc == 100 { return true }
+    if rc == 101 { return false }
+    fail DbError { code: rc, text: error_text(err) }
+}
+
+/// Open or create a writable file in write-ahead log mode.
+pub fn Db.open_edit(path: str) -> Db needs { DbFlat } fails { DbError } {
+    Db { handle: open_at(path, mode_code(.Create))?, path: "", part: "" }
+}
+
+/// A file for reading only. The file must exist. It shows the last finished state while a writer works.
+pub fn Db.open_read(path: str) -> Db needs { DbFlat } fails { DbError } {
+    Db { handle: open_at(path, mode_code(.LiveReadOnly))?, path: "", part: "" }
+}
+
+/// The connection's handle, for C functions that take a raw connection.
+pub fn Db.handle_of(db: Db) -> u64 { db.handle }
+
+/// The file of a database made by `open_new` in an earlier process and not finished yet, opened again to add to it
+/// (no journal, as `open_new`). `finish` ends it as it does a new file; `close_keep` closes it and keeps the part.
+pub fn Db.reopen_new(path: str) -> Db needs { DbFlat } fails { DbError } {
+    let part = part_path(path)?
+    Db { handle: open_at(part, PART_MODE)?, path: path.clone(), part }
+}
+
+// A part has no journal, so a write cut off here can leave it damaged. An
+// open transaction also means rows the caller never committed.
+priv fn close_part(h: u64) needs { DbFlat } fails { DbError } {
+    let err: [u8; 516] = [0; 516]
+    let open = DbFlat.in_transaction(h) != 0
+    check_rc(DbFlat.close(h, mut err), err)?
+    if open { fail wrapper_error(1012, "closed a new file inside a transaction") }
+}
+
+/// Closes a file made with `open_new` or `reopen_new` without removing its part, so that the next process can add to it.
+/// Commit and finalize every statement first. After an error the part stays but may be damaged: do not reopen it.
+pub fn Db.close_keep(move db: Db) needs { DbFlat } fails { DbError } {
+    let Db { handle, .. } = move db
+    close_part(handle)?
+}
+
+/// Runs every statement of `sql`, with no rows returned. A connection runs one
+/// write at a time, also in a transaction. While one is paused on a row, any
+/// other write, CREATE, DROP or BEGIN fails with wrapper error 1001. Finish or
+/// reset it first. Reads and rollbacks still run. Statements of a script that
+/// ran before the refused one are not undone.
+pub fn Db.exec(db: Db, sql: str) needs { DbFlat } fails { DbError } {
+    exec_h(db.handle, sql)?
+}
+
+priv fn exec_h(h: u64, sql: str) needs { DbFlat } fails { DbError } {
+    let err: [u8; 516] = [0; 516]
+    check_rc(DbFlat.exec(h, std.bytes.of_str(sql), mut err), err)?
+}
+
+/// Starts a write transaction now, so that another writer waits here rather than failing later.
+pub fn Db.begin(db: Db) needs { DbFlat } fails { DbError } { exec_h(db.handle, "BEGIN IMMEDIATE")? }
+
+pub fn Db.commit(db: Db) needs { DbFlat } fails { DbError } { exec_h(db.handle, "COMMIT")? }
+
+/// Rolls back the open transaction. This ends any write paused on a row. Its
+/// next step, run_write, finish_write, reset or finalize fails with code 516
+/// (SQLITE_ABORT_ROLLBACK). The same goes for ROLLBACK TO and for a rollback
+/// SQLite starts itself.
+pub fn Db.rollback(db: Db) needs { DbFlat } fails { DbError } { exec_h(db.handle, "ROLLBACK")? }
+
+/// True inside an explicit transaction or savepoint. SQLite's own state, so
+/// it stays true after a failed COMMIT and turns false if SQLite rolls the
+/// transaction back after an error or cancellation. Check has_active_statements
+/// too, since a paused statement outside a transaction still holds locks.
+pub fn Db.in_transaction(db: Db) -> bool needs { DbFlat } { DbFlat.in_transaction(db.handle) != 0 }
+
+/// True while any statement is not finalized. Close then reports SQLITE_BUSY.
+pub fn Db.has_statements(db: Db) -> bool needs { DbFlat } { DbFlat.has_statements(db.handle, 0) != 0 }
+
+/// True while a statement is stopped before its end, on a row or by a failure
+/// SQLite can resume. Reset or finalize it before another caller borrows the
+/// connection. Statements that are new, done or reset do not count.
+pub fn Db.has_active_statements(db: Db) -> bool needs { DbFlat } { DbFlat.has_statements(db.handle, 1) != 0 }
+
+/// last_rowid belongs to the connection. An insert that added no row
+/// leaves it at the previous insert.
+pub struct WriteResult { changes: u64, last_rowid: i64 }
+
+priv fn run_write_h(id: u64, s: u64, consume: u32) -> WriteResult needs { DbFlat } fails { DbError } {
+    let err: [u8; 516] = [0; 516]
+    let result: [i64; 2] = [0; 2]
+    check_rc(DbFlat.run_write(id, s, consume, mut result, mut err), err)?
+    WriteResult { changes: result[0].to_u64(), last_rowid: result[1] }
+}
+
+/// Runs a bound INSERT, UPDATE or DELETE to completion, discarding any rows
+/// not yet read, and resets it for the next bind. Success means it completed,
+/// and outside a transaction that it committed. On any error it is reset too.
+/// A paused write that was rolled back fails with code 516, see Db.rollback.
+/// Not for a statement that step already finished.
+pub fn Stmt.run_write(s: Stmt) -> WriteResult needs { DbFlat } fails { DbError } {
+    run_write_h(0, s.handle, 0)?
+}
+pub fn Request.run_write(r: Request, s: Stmt) -> WriteResult needs { DbFlat } fails { DbError } {
+    run_write_h(r.id, s.handle, 0)?
+}
+
+/// The same, but finalizes the statement on every path.
+pub fn Stmt.finish_write(move s: Stmt) -> WriteResult needs { DbFlat } fails { DbError } {
+    let Stmt { handle } = move s
+    run_write_h(0, handle, 1)?
+}
+pub fn Request.finish_write(r: Request, move s: Stmt) -> WriteResult needs { DbFlat } fails { DbError } {
+    let Stmt { handle } = move s
+    run_write_h(r.id, handle, 1)?
+}
+
+/// The rows changed by the last INSERT, UPDATE or DELETE on this connection; a SELECT does not change the count.
+pub fn Db.changes(db: Db) -> u64 needs { DbFlat } { DbFlat.changes(db.handle) }
+
+/// The rowid of the last row inserted on this connection.
+pub fn Db.last_insert_rowid(db: Db) -> i64 needs { DbFlat } { DbFlat.last_rowid(db.handle) }
+
+/// Prepares one statement. Parameters are numbered from 1.
+pub fn Db.prepare(db: Db, sql: str) -> Stmt needs { DbFlat } fails { DbError } {
+    Stmt { handle: prepare_h(db.handle, sql)? }
+}
+
+priv fn prepare_h(h: u64, sql: str) -> u64 needs { DbFlat } fails { DbError } {
+    let err: [u8; 516] = [0; 516]
+    let s = DbFlat.prepare(h, std.bytes.of_str(sql), mut err)
+    if s == 0 { fail DbError { code: DbFlat.error_code(err), text: error_text(err) } }
+    s
+}
+
+/// Highest SQLite slot number. Bind every slot from 1 to this number,
+/// including gaps before numbered parameters. Explicit NULL counts.
+pub fn Stmt.parameter_count(s: Stmt) -> u32 needs { DbFlat } { DbFlat.parameter_count(s.handle) }
+
+/// Discard all bindings before the first step. For a running or completed
+/// statement, reset instead.
+pub fn Stmt.clear_bindings(s: Stmt) needs { DbFlat } fails { DbError } {
+    let err: [u8; 516] = [0; 516]
+    check_rc(DbFlat.clear_bindings(s.handle, mut err), err)?
+}
+
+/// Binds NULL to parameter `i`.
+pub fn Stmt.bind_null(s: Stmt, i: u32) needs { DbFlat } fails { DbError } {
+    let err: [u8; 516] = [0; 516]
+    check_rc(DbFlat.bind_null(s.handle, i, mut err), err)?
+}
+pub fn Stmt.bind_i64(s: Stmt, i: u32, v: i64) needs { DbFlat } fails { DbError } {
+    let err: [u8; 516] = [0; 516]
+    check_rc(DbFlat.bind_i64(s.handle, i, v, mut err), err)?
+}
+/// Binds a REAL to parameter `i`. SQLite stores NaN as NULL; ask `column_is_null` for that.
+pub fn Stmt.bind_f64(s: Stmt, i: u32, v: f64) needs { DbFlat } fails { DbError } {
+    let err: [u8; 516] = [0; 516]
+    check_rc(DbFlat.bind_f64(s.handle, i, v, mut err), err)?
+}
+/// SQLite keeps its own copy of the text.
+pub fn Stmt.bind_text(s: Stmt, i: u32, v: str) needs { DbFlat } fails { DbError } {
+    let err: [u8; 516] = [0; 516]
+    check_rc(DbFlat.bind_text(s.handle, i, std.bytes.of_str(v), mut err), err)?
+}
+/// Bind bytes as TEXT. In a UTF-8 database, column_bytes preserves arbitrary
+/// bytes and column_text rejects malformed UTF-8.
+pub fn Stmt.bind_text_bytes(s: Stmt, i: u32, v: [u8]) needs { DbFlat } fails { DbError } {
+    let err: [u8; 516] = [0; 516]
+    check_rc(DbFlat.bind_text(s.handle, i, v, mut err), err)?
+}
+pub fn Stmt.bind_bytes(s: Stmt, i: u32, v: [u8]) needs { DbFlat } fails { DbError } {
+    let err: [u8; 516] = [0; 516]
+    check_rc(DbFlat.bind_bytes(s.handle, i, v, mut err), err)?
+}
+
+/// Runs the statement one step. True when there is a row to read, false when it is done.
+pub fn Stmt.step(s: Stmt) -> bool needs { DbFlat } fails { DbError } {
+    let err: [u8; 516] = [0; 516]
+    let rc = DbFlat.step(s.handle, mut err)
+    if rc == 100 { return true }
+    if rc == 101 { return false }
+    fail DbError { code: rc, text: error_text(err) }
+}
+
+/// Reset before executing again. Clears bindings even when reporting
+/// an earlier step error or a rollback of the paused write.
+pub fn Stmt.reset(s: Stmt) needs { DbFlat } fails { DbError } {
+    let err: [u8; 516] = [0; 516]
+    check_rc(DbFlat.reset(s.handle, mut err), err)?
+}
+
+/// Columns of the current row are numbered from 0.
+pub fn Stmt.columns(s: Stmt) -> u32 needs { DbFlat } { DbFlat.column_count(s.handle) }
+/// SQLite storage class before conversion. 1 integer, 2 real, 3 text,
+/// 4 blob, 5 NULL. Check this first when the storage class matters.
+pub fn Stmt.column_type(s: Stmt, c: u32) -> u32 needs { DbFlat } fails { DbError } {
+    let err: [u8; 516] = [0; 516]
+    let v = DbFlat.column_type(s.handle, c, mut err)
+    check_rc(DbFlat.error_code(err), err)?
+    v
+}
+
+pub fn Stmt.column_is_null(s: Stmt, c: u32) -> bool needs { DbFlat } fails { DbError } {
+    s.column_type(c)? == 5
+}
+
+/// SQLite numeric conversions return zero for NULL.
+pub fn Stmt.column_i64(s: Stmt, c: u32) -> i64 needs { DbFlat } fails { DbError } {
+    let err: [u8; 516] = [0; 516]
+    let v = DbFlat.column_i64(s.handle, c, mut err)
+    check_rc(DbFlat.error_code(err), err)?
+    v
+}
+
+pub fn Stmt.column_f64(s: Stmt, c: u32) -> f64 needs { DbFlat } fails { DbError } {
+    let err: [u8; 516] = [0; 516]
+    let v = DbFlat.column_f64(s.handle, c, mut err)
+    check_rc(DbFlat.error_code(err), err)?
+    v
+}
+
+/// A text column, copied. Fails when the stored bytes are not UTF-8.
+pub fn Stmt.column_text(s: Stmt, c: u32) -> str needs { DbFlat } fails { DbError } {
+    let data = column_vec(s.handle, c)?
+    try { std.text.from_utf8(data)? } catch {
+        std.Malformed { .. } => fail wrapper_error(1005, "column $c is not UTF-8"),
+    }
+}
+/// A text or blob column, copied.
+pub fn Stmt.column_bytes(s: Stmt, c: u32) -> Vec<u8> needs { DbFlat } fails { DbError } { column_vec(s.handle, c)? }
+
+/// Releases the statement. Its last error, if any, is reported, including
+/// a rollback of the paused write.
+pub fn Stmt.finalize(move s: Stmt) needs { DbFlat } fails { DbError } {
+    let Stmt { handle } = move s
+    let err: [u8; 516] = [0; 516]
+    check_rc(DbFlat.finalize(handle, mut err), err)?
+}
+
+/// Inserts a table of integers in one call, with the loop in C. `values` holds the columns one after another, each
+/// with the same number of rows: `values.len() / ncols` rows. The statement has `ncols` parameters. Runs inside the
+/// caller's transaction (`Db.begin` and `Db.commit`).
+pub fn Db.insert_columns_u32(db: Db, sql: str, ncols: u32, values: [u32]) needs { DbFlat } fails { DbError } {
+    let err: [u8; 516] = [0; 516]
+    check_rc(DbFlat.insert_u32(db.handle, std.bytes.of_str(sql), ncols, values, mut err), err)?
+}
+
+/// The same for 64-bit integers.
+pub fn Db.insert_columns_i64(db: Db, sql: str, ncols: u32, values: [i64]) needs { DbFlat } fails { DbError } {
+    let err: [u8; 516] = [0; 516]
+    check_rc(DbFlat.insert_i64(db.handle, std.bytes.of_str(sql), ncols, values, mut err), err)?
+}
+
+/// Inserts one text column in one call. Row r holds `texts[offsets[r] .. offsets[r + 1]]`, so `offsets` has one more
+/// entry than there are rows, starts at 0 and ends at `texts.len()`. The statement has one parameter.
+pub fn Db.insert_text_column(db: Db, sql: str, texts: [u8], offsets: [u32]) needs { DbFlat } fails { DbError } {
+    let err: [u8; 516] = [0; 516]
+    check_rc(DbFlat.insert_text(db.handle, std.bytes.of_str(sql), texts, offsets, mut err), err)?
+}
+
+/// Makes `to` a copy of `from`: a clone that shares its pages with `from` where the file system can (macOS
+/// clonefile, Linux FICLONE), else a byte copy. True when it is a clone. `to` must not exist. `force_copy` skips the clone.
+/// Fails with DbError (wrapper code 1007 or 1008 for a copy that could not be read or written); no copy is left behind then.
+pub fn copy_file(from: str, to: str, force_copy: bool) -> bool needs { DbFlat } fails { DbError } {
+    let flag: u32 = 0
+    if force_copy { flag = 1 }
+    let err: [u8; 516] = [0; 516]
+    let rc = DbFlat.clone(std.bytes.of_str(from), std.bytes.of_str(to), flag, mut err)
+    if rc > 1 { fail DbError { code: rc, text: error_text(err) } }
+    rc == 0
+}
+
+/// The part of an edit: `path.part` as a copy of `path` (see `copy_file`), opened for writing without a
+/// journal, so that `finish` renames it over `path`. `path` itself is not changed. A part left by a run that did not
+/// finish is removed first. Ends with `finish` (or `close_keep`, to be continued by another process).
+pub fn Db.open_part_copy(path: str, force_copy: bool) -> Db needs { DbFlat, std.sys.Fs } fails { DbError, std.sys.IoError } {
+    let part = part_path(path)?
+    if std.sys.Fs.exists(part)? { std.sys.Fs.remove(part)? }
+    let _ = copy_file(path, part, force_copy)?
+    let h = open_at(part, PART_MODE)?
+    Db { handle: h, path: path.clone(), part }
+}
+
+// A filesystem failure during cleanup must not replace a prior database failure.
+priv fn discard_part(part: str) needs { std.sys.Fs } {
+    let _ = try { std.sys.Fs.remove(part.clone())?; true } catch { std.sys.IoError { .. } => false }
+}
+
+/// Closes the database and rolls back an open transaction. Finalize every
+/// statement first. Otherwise this rolls back their unfinished writes, still
+/// closes and fails with SQLITE_BUSY. The statements then only accept finalize.
+/// A new file that was not finished is removed with its part.
+pub fn Db.close(move db: Db) needs { DbFlat, std.sys.Fs } fails { DbError, std.sys.IoError } {
+    let Db { handle, part, .. } = move db
+    let err: [u8; 516] = [0; 516]
+    let rc = DbFlat.close(handle, mut err)
+    if rc != 0 {
+        if part != "" { discard_part(part) }
+        check_rc(rc, err)?
+    }
+    if part != "" && std.sys.Fs.exists(part)? { std.sys.Fs.remove(part)? }
+}
+
+/// `PRAGMA quick_check` on an open connection, through that connection: "" when the file is whole, else what SQLite
+/// says. It reads the whole file, so call it only when its answer is needed.
+pub fn Db.check_text(db: Db) -> str needs { DbFlat } {
+    let (code, text) = verdict(db.handle)
+    if code == 0 { return "" }
+    if text == "" { return "SQLite code $code" }
+    text
+}
+
+/// Ends a file made with `open_new` after its last commit: closes it, checks what is on disk (`PRAGMA quick_check`, on a new connection, so
+/// the check sees the file and not a schema the writer had in memory), and renames it over the final name. A file that
+/// fails the check is removed and the error says why. Other kinds of database are refused: close them. A caller may
+/// pass `false` for `check` only when the part is a copy of a file that was checked, and only the caller's own rows
+/// were written.
+pub fn Db.finish(move db: Db, check: bool = true) needs { DbFlat, std.sys.Clock, std.sys.Fs } fails { DbError, std.sys.IoError } {
+    let Db { handle, path, part } = move db
+    let err: [u8; 516] = [0; 516]
+    if part == "" {
+        let _ = DbFlat.close(handle, mut err)
+        fail wrapper_error(1004, "finish is for a file made with Db.open_new; close this one")
+    }
+    try { close_part(handle)? } catch {
+        DbError { code, text } => {
+            discard_part(part)
+            fail DbError { code, text }
+        },
+    }
+    if check {
+        let (code, text) = verdict_of(part)
+        if code != 0 {
+            discard_part(part)
+            fail DbError { code, text }
+        }
+    }
+    replace(part, path)?
+}
+
+/// The verdict on the file at `part`, read through a new connection.
+priv fn verdict_of(part: str) -> (u32, str) needs { DbFlat } {
+    // A read-only connection does not load CHECK constraints into the schema, so quick_check would miss them. The
+    // first read-only open still reports a missing or unreadable part with the same error as before.
+    let err: [u8; 516] = [0; 516]
+    let probe = DbFlat.open(std.bytes.of_str(part), mode_code(.LiveReadOnly), mut err)
+    if probe == 0 { return (DbFlat.error_code(err), error_text(err)) }
+    let _ = DbFlat.close(probe, mut err)
+    let h = DbFlat.open(std.bytes.of_str(part), PART_MODE, mut err)
+    if h == 0 { return (DbFlat.error_code(err), error_text(err)) }
+    let _ = DbFlat.exec(h, std.bytes.of_str("PRAGMA query_only=ON"), mut err)
+    let v = verdict(h)
+    let _ = DbFlat.close(h, mut err)
+    v
+}
+
+/// (0, "") when `PRAGMA quick_check` says "ok" as its only row; otherwise SQLite's code and text for why not.
+priv fn verdict(h: u64) -> (u32, str) needs { DbFlat } {
+    let err: [u8; 516] = [0; 516]
+    let s = DbFlat.prepare(h, std.bytes.of_str("PRAGMA quick_check"), mut err)
+    if s == 0 { return (DbFlat.error_code(err), error_text(err)) }
+    let rows: u64 = 0
+    let first = ""
+    let rc = DbFlat.step(s, mut err)
+    while rc == 100 {
+        rows += 1
+        if rows == 1 {
+            let data = try { column_vec(s, 0)? } catch {
+                DbError { code, text } => {
+                    let _ = DbFlat.finalize(s, mut err)
+                    return (code, text)
+                },
+            }
+            first = std.text.from_utf8(data) ?? "not UTF-8"
+        }
+        rc = DbFlat.step(s, mut err)
+    }
+    if rc != 101 {
+        let text = error_text(err)
+        let _ = DbFlat.finalize(s, mut err)
+        return (rc, text)
+    }
+    let _ = DbFlat.finalize(s, mut err)
+    if rows == 1 && first == "ok" { return (0, "") }
+    // SQLite returned rows successfully. The wrapper rejected their contents.
+    (0x8000_0000 + 11, "quick_check found $rows rows; first: $first")
+}
+
+/// Renames `from` over `to`. A file that another program holds for a moment (a virus scanner, an open reader)
+/// is tried again for up to two seconds before the failure is passed on.
+priv fn replace(from: str, to: str) needs { std.sys.Clock, std.sys.Fs } fails { std.sys.IoError } {
+    let start = std.perf.now_ns()
+    loop {
+        try {
+            std.sys.Fs.rename(from.clone(), to.clone())?
+            return
+        } catch {
+            std.sys.IoError { path, kind } => {
+                if std.perf.now_ns() - start >= 2000000000 { fail std.sys.IoError { path, kind } }
+                std.time.sleep(std.time.Duration { ns: 20000000 })
+            }
+        }
+    }
+}

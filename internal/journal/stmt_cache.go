@@ -9,7 +9,7 @@ import (
 
 // stmtCacheConnector keeps each physical connection's most recently used
 // prepared statements, so a query run before on that connection skips
-// SQLite's parse and plan; database/sql over modernc.org/sqlite otherwise
+// SQLite's parse and plan; database/sql over either driver otherwise
 // prepares and finalizes every statement on each call. Living inside the
 // driver connection, rather than in *sql.Stmt values, it serves pool reads,
 // *sql.Conn transactions and dynamic SQL without changing a call site, and
@@ -44,7 +44,7 @@ func (c *stmtCacheConnector) Connect(ctx context.Context) (driver.Conn, error) {
 
 func (c *stmtCacheConnector) Driver() driver.Driver { return c.base.Driver() }
 
-// sqliteConn is what modernc.org/sqlite's connection implements and
+// sqliteConn is what either driver's connection implements and
 // database/sql looks for; cachingConn forwards all of it.
 type sqliteConn interface {
 	driver.Conn

@@ -18,6 +18,7 @@ import (
 
 	"github.com/zachjustice/quality-flipping-algorithm/internal/auth"
 	"github.com/zachjustice/quality-flipping-algorithm/internal/config"
+	"github.com/zachjustice/quality-flipping-algorithm/internal/sqlitedriver"
 )
 
 // Distinctive source Account ids: every identifying value populatedAccount
@@ -198,7 +199,7 @@ func TestResearchExportCarriesNoIdentifyingValue(t *testing.T) {
 
 func TestResearchExportNormalizesEveryGEState(t *testing.T) {
 	source := researchFixture(t)
-	db, err := sql.Open("sqlite", source)
+	db, err := sql.Open(sqlitedriver.Name, source)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -306,7 +307,7 @@ func TestResearchExportReplacesIntegerIDsAndPreservesReferences(t *testing.T) {
 // id, so their replacements must sort as the originals did.
 func TestResearchExportKeepsSameMillisecondOrder(t *testing.T) {
 	source := researchFixture(t)
-	db, err := sql.Open("sqlite", source)
+	db, err := sql.Open(sqlitedriver.Name, source)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -423,7 +424,7 @@ func TestResearchExportLeavesTheSourceUnchanged(t *testing.T) {
 
 func TestResearchExportRefusesAnOlderJournalWithoutUpgradingIt(t *testing.T) {
 	source := researchFixture(t)
-	db, err := sql.Open("sqlite", source)
+	db, err := sql.Open(sqlitedriver.Name, source)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -440,7 +441,7 @@ func TestResearchExportRefusesAnOlderJournalWithoutUpgradingIt(t *testing.T) {
 			t.Errorf("%s left behind: %v", path, err)
 		}
 	}
-	db, err = sql.Open("sqlite", source)
+	db, err = sql.Open(sqlitedriver.Name, source)
 	if err != nil {
 		t.Fatal(err)
 	}

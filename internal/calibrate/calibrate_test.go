@@ -10,11 +10,10 @@ import (
 	"strconv"
 	"testing"
 
-	_ "modernc.org/sqlite"
-
 	"github.com/zachjustice/quality-flipping-algorithm/internal/auth"
 	"github.com/zachjustice/quality-flipping-algorithm/internal/config"
 	"github.com/zachjustice/quality-flipping-algorithm/internal/journal"
+	"github.com/zachjustice/quality-flipping-algorithm/internal/sqlitedriver"
 	"github.com/zachjustice/quality-flipping-algorithm/internal/store"
 )
 
@@ -562,7 +561,7 @@ func TestRunIsolatesOverlappingOfferUUIDAcrossAccounts(t *testing.T) {
 	}
 
 	j, owner := newOwnedJournal(t, cfg.JournalPath)
-	db, err := sql.Open("sqlite", cfg.JournalPath+"?_foreign_keys=on&_busy_timeout=5000")
+	db, err := sql.Open(sqlitedriver.Name, cfg.JournalPath+"?_foreign_keys=on&_busy_timeout=5000")
 	if err != nil {
 		t.Fatalf("open journal file: %v", err)
 	}
@@ -999,7 +998,7 @@ func testPortfolioOwner(owner auth.UserID) journal.PortfolioOwner {
 
 func seedCalibrateCharacter(t *testing.T, path string, owner auth.UserID) {
 	t.Helper()
-	db, err := sql.Open("sqlite", path+"?_foreign_keys=on&_busy_timeout=5000")
+	db, err := sql.Open(sqlitedriver.Name, path+"?_foreign_keys=on&_busy_timeout=5000")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1021,7 +1020,7 @@ func seedCalibrateCharacter(t *testing.T, path string, owner auth.UserID) {
 // run against data the real code could never have produced.
 func seedAccount(t *testing.T, journalPath string, userID auth.UserID) {
 	t.Helper()
-	db, err := sql.Open("sqlite", journalPath+"?_foreign_keys=on&_busy_timeout=5000")
+	db, err := sql.Open(sqlitedriver.Name, journalPath+"?_foreign_keys=on&_busy_timeout=5000")
 	if err != nil {
 		t.Fatalf("open journal file: %v", err)
 	}

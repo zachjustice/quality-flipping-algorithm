@@ -1,0 +1,5 @@
+Package {
+    name: "ours"
+    entry: "ours.main"
+    deps: [Dep { name: "bloody_sqlite", source: .Path { path: "../bloody-sqlite" }, allow_ffi: true }]
+}

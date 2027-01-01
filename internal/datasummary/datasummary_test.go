@@ -10,6 +10,7 @@ import (
 
 	"github.com/zachjustice/quality-flipping-algorithm/internal/auth"
 	"github.com/zachjustice/quality-flipping-algorithm/internal/journal"
+	"github.com/zachjustice/quality-flipping-algorithm/internal/sqlitedriver"
 	"github.com/zachjustice/quality-flipping-algorithm/internal/store"
 )
 
@@ -172,7 +173,7 @@ func TestChecksumsAreStableAndFollowContent(t *testing.T) {
 
 func exec(t *testing.T, path, query string, args ...any) {
 	t.Helper()
-	db, err := sql.Open("sqlite", path+"?_foreign_keys=on&_busy_timeout=5000")
+	db, err := sql.Open(sqlitedriver.Name, path+"?_foreign_keys=on&_busy_timeout=5000")
 	if err != nil {
 		t.Fatal(err)
 	}

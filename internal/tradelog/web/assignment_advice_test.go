@@ -16,6 +16,7 @@ import (
 	"github.com/zachjustice/quality-flipping-algorithm/internal/auth"
 	"github.com/zachjustice/quality-flipping-algorithm/internal/journal"
 	"github.com/zachjustice/quality-flipping-algorithm/internal/ratelimit"
+	"github.com/zachjustice/quality-flipping-algorithm/internal/sqlitedriver"
 	"golang.org/x/time/rate"
 )
 
@@ -344,7 +345,7 @@ func TestAdviceRechecksAccessAfterServing(t *testing.T) {
 		}, inactive(access.ReasonNoCapacity)},
 		{"deleted", func(t *testing.T, f *recFixture, _ int64) {
 			// Deletion bypasses the foreign keys of the Character's history.
-			db, err := sql.Open("sqlite", f.s.journalPath+"?_busy_timeout=5000")
+			db, err := sql.Open(sqlitedriver.Name, f.s.journalPath+"?_busy_timeout=5000")
 			if err != nil {
 				t.Fatal(err)
 			}

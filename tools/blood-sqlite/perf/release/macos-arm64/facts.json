@@ -1,0 +1,1241 @@
+{
+  "traces": [
+    {
+      "workload": "open",
+      "engine": "reference",
+      "requests": 50,
+      "elapsed_ns": 125257625,
+      "calls": {
+        "connects": 150,
+        "prepares": 850,
+        "runs": 900,
+        "rows": 950,
+        "connect_ns": 47816343,
+        "sql_ns": 41012317,
+        "row_ns": 194078,
+        "statements": [
+          {
+            "sql": "BEGIN DEFERRED",
+            "args": [],
+            "runs": 50,
+            "rows": 0,
+            "plan": null
+          },
+          {
+            "sql": "PRAGMA user_version",
+            "args": [],
+            "runs": 100,
+            "rows": 100,
+            "plan": null
+          },
+          {
+            "sql": "ROLLBACK",
+            "args": [],
+            "runs": 50,
+            "rows": 0,
+            "plan": null
+          },
+          {
+            "sql": "PRAGMA foreign_keys = OFF",
+            "args": [],
+            "runs": 50,
+            "rows": 0,
+            "plan": null
+          },
+          {
+            "sql": "PRAGMA foreign_keys",
+            "args": [],
+            "runs": 100,
+            "rows": 100,
+            "plan": null
+          },
+          {
+            "sql": "BEGIN IMMEDIATE",
+            "args": [],
+            "runs": 50,
+            "rows": 0,
+            "plan": null
+          },
+          {
+            "sql": "COMMIT",
+            "args": [],
+            "runs": 50,
+            "rows": 0,
+            "plan": null
+          },
+          {
+            "sql": "PRAGMA foreign_keys = ON",
+            "args": [],
+            "runs": 50,
+            "rows": 0,
+            "plan": null
+          },
+          {
+            "sql": "SELECT character_id FROM characters WHERE user_id = ? AND character_id = ?",
+            "args": [
+              "ee14359d-a7c3-4491-9b6f-8629b371e927",
+              "35bc0e3a-ac72-43cb-9999-b6358a70d104"
+            ],
+            "runs": 50,
+            "rows": 50,
+            "plan": null
+          },
+          {
+            "sql": "SELECT price FROM ge_offers\n\t\t WHERE user_id = ? AND character_id = ? AND item_id = ? AND is_buy = ? AND pairing = 'none'\n\t\t ORDER BY COALESCE(completed_at_ms, posted_at_ms, 0) DESC, uuid DESC\n\t\t LIMIT 1",
+            "args": [
+              "ee14359d-a7c3-4491-9b6f-8629b371e927",
+              "35bc0e3a-ac72-43cb-9999-b6358a70d104",
+              140,
+              1
+            ],
+            "runs": 50,
+            "rows": 50,
+            "plan": null
+          },
+          {
+            "sql": "PRAGMA journal_mode=WAL",
+            "args": [],
+            "runs": 50,
+            "rows": 0,
+            "plan": null
+          },
+          {
+            "sql": "\nCREATE TABLE IF NOT EXISTS five_minute (\n    ts        INTEGER NOT NULL,\n    item_id   INTEGER NOT NULL,\n    avg_high_price     INTEGER,\n    avg_low_price      INTEGER,\n    high_price_volume  INTEGER NOT NULL DEFAULT 0,\n    low_price_volume   INTEGER NOT NULL DEFAULT 0,\n    PRIMARY KEY (ts, item_id)\n) WITHOUT ROWID;\n\nCREATE TABLE IF NOT EXISTS hourly (\n    hour       INTEGER NOT NULL,\n    item_id    INTEGER NOT NULL,\n    ask_vwap   REAL,\n    bid_vwap   REAL,\n    ask_q      REAL,\n    bid_q      REAL,\n    ask_volume INTEGER NOT NULL,\n    bid_volume INTEGER NOT NULL,\n    PRIMARY KEY (hour, item_id)\n) WITHOUT ROWID;\n\nCREATE TABLE IF NOT EXISTS hourly_rolled (\n    hour         INTEGER PRIMARY KEY,\n    bid_quantile REAL NOT NULL\n);\n\nCREATE TRIGGER IF NOT EXISTS five_minute_insert_unrolls AFTER INSERT ON five_minute BEGIN\n    DELETE FROM hourly_rolled WHERE hour = NEW.ts - NEW.ts % 3600;\nEND;\nCREATE TRIGGER IF NOT EXISTS five_minute_update_unrolls AFTER UPDATE ON five_minute BEGIN\n    DELETE FROM hourly_rolled WHERE hour IN (OLD.ts - OLD.ts % 3600, NEW.ts - NEW.ts % 3600);\nEND;\nCREATE TRIGGER IF NOT EXISTS five_minute_delete_unrolls AFTER DELETE ON five_minute BEGIN\n    DELETE FROM hourly_rolled WHERE hour = OLD.ts - OLD.ts % 3600;\nEND;\n",
+            "args": [],
+            "runs": 50,
+            "rows": 0,
+            "plan": null
+          },
+          {
+            "sql": "DROP TABLE IF EXISTS collected_windows",
+            "args": [],
+            "runs": 50,
+            "rows": 0,
+            "plan": null
+          },
+          {
+            "sql": "SELECT COUNT(*) FROM pragma_table_info('suggestions') WHERE name = 'user_id'",
+            "args": [],
+            "runs": 50,
+            "rows": 50,
+            "plan": null
+          },
+          {
+            "sql": "DROP TABLE IF EXISTS suggestions",
+            "args": [],
+            "runs": 50,
+            "rows": 0,
+            "plan": null
+          },
+          {
+            "sql": "WITH RECURSIVE bucket(ts) AS (\n\t\t\t\tSELECT (SELECT min(ts) FROM five_minute WHERE ts BETWEEN ?1 AND ?2)\n\t\t\t\tUNION ALL\n\t\t\t\tSELECT (SELECT min(ts) FROM five_minute WHERE ts \u003e bucket.ts AND ts \u003c= ?2)\n\t\t\t\tFROM bucket WHERE bucket.ts IS NOT NULL\n\t\t\t)\n\t\t\tSELECT f.item_id, f.ts, f.avg_high_price, f.avg_low_price, f.high_price_volume, f.low_price_volume\n\t\t\tFROM bucket CROSS JOIN five_minute f ON f.ts = bucket.ts\n\t\t\tWHERE f.item_id IN (?) ORDER BY f.ts ASC, f.item_id ASC",
+            "args": [
+              3600,
+              7199,
+              804
+            ],
+            "runs": 50,
+            "rows": 600,
+            "plan": null
+          }
+        ],
+        "settings": null
+      },
+      "settings": {
+        "journal_mode=wal synchronous=2 cache_size=-2000 busy_timeout=5000 wal_autocheckpoint=1000 mmap_size=0 temp_store=0 fullfsync=0 checkpoint_fullfsync=0": 150
+      }
+    },
+    {
+      "workload": "open",
+      "engine": "blood",
+      "requests": 50,
+      "elapsed_ns": 81319208,
+      "calls": {
+        "connects": 150,
+        "prepares": 850,
+        "runs": 900,
+        "rows": 950,
+        "connect_ns": 56516245,
+        "sql_ns": 21363636,
+        "row_ns": 152459,
+        "statements": [
+          {
+            "sql": "BEGIN DEFERRED",
+            "args": [],
+            "runs": 50,
+            "rows": 0,
+            "plan": null
+          },
+          {
+            "sql": "PRAGMA user_version",
+            "args": [],
+            "runs": 100,
+            "rows": 100,
+            "plan": null
+          },
+          {
+            "sql": "ROLLBACK",
+            "args": [],
+            "runs": 50,
+            "rows": 0,
+            "plan": null
+          },
+          {
+            "sql": "PRAGMA foreign_keys = OFF",
+            "args": [],
+            "runs": 50,
+            "rows": 0,
+            "plan": null
+          },
+          {
+            "sql": "PRAGMA foreign_keys",
+            "args": [],
+            "runs": 100,
+            "rows": 100,
+            "plan": null
+          },
+          {
+            "sql": "BEGIN IMMEDIATE",
+            "args": [],
+            "runs": 50,
+            "rows": 0,
+            "plan": null
+          },
+          {
+            "sql": "COMMIT",
+            "args": [],
+            "runs": 50,
+            "rows": 0,
+            "plan": null
+          },
+          {
+            "sql": "PRAGMA foreign_keys = ON",
+            "args": [],
+            "runs": 50,
+            "rows": 0,
+            "plan": null
+          },
+          {
+            "sql": "SELECT character_id FROM characters WHERE user_id = ? AND character_id = ?",
+            "args": [
+              "ee14359d-a7c3-4491-9b6f-8629b371e927",
+              "35bc0e3a-ac72-43cb-9999-b6358a70d104"
+            ],
+            "runs": 50,
+            "rows": 50,
+            "plan": null
+          },
+          {
+            "sql": "SELECT price FROM ge_offers\n\t\t WHERE user_id = ? AND character_id = ? AND item_id = ? AND is_buy = ? AND pairing = 'none'\n\t\t ORDER BY COALESCE(completed_at_ms, posted_at_ms, 0) DESC, uuid DESC\n\t\t LIMIT 1",
+            "args": [
+              "ee14359d-a7c3-4491-9b6f-8629b371e927",
+              "35bc0e3a-ac72-43cb-9999-b6358a70d104",
+              140,
+              1
+            ],
+            "runs": 50,
+            "rows": 50,
+            "plan": null
+          },
+          {
+            "sql": "PRAGMA journal_mode=WAL",
+            "args": [],
+            "runs": 50,
+            "rows": 0,
+            "plan": null
+          },
+          {
+            "sql": "\nCREATE TABLE IF NOT EXISTS five_minute (\n    ts        INTEGER NOT NULL,\n    item_id   INTEGER NOT NULL,\n    avg_high_price     INTEGER,\n    avg_low_price      INTEGER,\n    high_price_volume  INTEGER NOT NULL DEFAULT 0,\n    low_price_volume   INTEGER NOT NULL DEFAULT 0,\n    PRIMARY KEY (ts, item_id)\n) WITHOUT ROWID;\n\nCREATE TABLE IF NOT EXISTS hourly (\n    hour       INTEGER NOT NULL,\n    item_id    INTEGER NOT NULL,\n    ask_vwap   REAL,\n    bid_vwap   REAL,\n    ask_q      REAL,\n    bid_q      REAL,\n    ask_volume INTEGER NOT NULL,\n    bid_volume INTEGER NOT NULL,\n    PRIMARY KEY (hour, item_id)\n) WITHOUT ROWID;\n\nCREATE TABLE IF NOT EXISTS hourly_rolled (\n    hour         INTEGER PRIMARY KEY,\n    bid_quantile REAL NOT NULL\n);\n\nCREATE TRIGGER IF NOT EXISTS five_minute_insert_unrolls AFTER INSERT ON five_minute BEGIN\n    DELETE FROM hourly_rolled WHERE hour = NEW.ts - NEW.ts % 3600;\nEND;\nCREATE TRIGGER IF NOT EXISTS five_minute_update_unrolls AFTER UPDATE ON five_minute BEGIN\n    DELETE FROM hourly_rolled WHERE hour IN (OLD.ts - OLD.ts % 3600, NEW.ts - NEW.ts % 3600);\nEND;\nCREATE TRIGGER IF NOT EXISTS five_minute_delete_unrolls AFTER DELETE ON five_minute BEGIN\n    DELETE FROM hourly_rolled WHERE hour = OLD.ts - OLD.ts % 3600;\nEND;\n",
+            "args": [],
+            "runs": 50,
+            "rows": 0,
+            "plan": null
+          },
+          {
+            "sql": "DROP TABLE IF EXISTS collected_windows",
+            "args": [],
+            "runs": 50,
+            "rows": 0,
+            "plan": null
+          },
+          {
+            "sql": "SELECT COUNT(*) FROM pragma_table_info('suggestions') WHERE name = 'user_id'",
+            "args": [],
+            "runs": 50,
+            "rows": 50,
+            "plan": null
+          },
+          {
+            "sql": "DROP TABLE IF EXISTS suggestions",
+            "args": [],
+            "runs": 50,
+            "rows": 0,
+            "plan": null
+          },
+          {
+            "sql": "WITH RECURSIVE bucket(ts) AS (\n\t\t\t\tSELECT (SELECT min(ts) FROM five_minute WHERE ts BETWEEN ?1 AND ?2)\n\t\t\t\tUNION ALL\n\t\t\t\tSELECT (SELECT min(ts) FROM five_minute WHERE ts \u003e bucket.ts AND ts \u003c= ?2)\n\t\t\t\tFROM bucket WHERE bucket.ts IS NOT NULL\n\t\t\t)\n\t\t\tSELECT f.item_id, f.ts, f.avg_high_price, f.avg_low_price, f.high_price_volume, f.low_price_volume\n\t\t\tFROM bucket CROSS JOIN five_minute f ON f.ts = bucket.ts\n\t\t\tWHERE f.item_id IN (?) ORDER BY f.ts ASC, f.item_id ASC",
+            "args": [
+              3600,
+              7199,
+              804
+            ],
+            "runs": 50,
+            "rows": 600,
+            "plan": null
+          }
+        ],
+        "settings": null
+      },
+      "settings": {
+        "journal_mode=wal synchronous=2 cache_size=-2000 busy_timeout=5000 wal_autocheckpoint=1000 mmap_size=0 temp_store=0 fullfsync=0 checkpoint_fullfsync=0": 150
+      }
+    },
+    {
+      "workload": "lookup",
+      "engine": "reference",
+      "requests": 2000,
+      "elapsed_ns": 9326166,
+      "calls": {
+        "connects": 0,
+        "prepares": 0,
+        "runs": 2000,
+        "rows": 2000,
+        "connect_ns": 0,
+        "sql_ns": 7995803,
+        "row_ns": 0,
+        "statements": [
+          {
+            "sql": "SELECT price FROM ge_offers\n\t\t WHERE user_id = ? AND character_id = ? AND item_id = ? AND is_buy = ? AND pairing = 'none'\n\t\t ORDER BY COALESCE(completed_at_ms, posted_at_ms, 0) DESC, uuid DESC\n\t\t LIMIT 1",
+            "args": [
+              "ee14359d-a7c3-4491-9b6f-8629b371e927",
+              "35bc0e3a-ac72-43cb-9999-b6358a70d104",
+              40,
+              1
+            ],
+            "runs": 2000,
+            "rows": 2000,
+            "plan": [
+              "SEARCH ge_offers USING INDEX offers_character_item_last_move (user_id=? AND character_id=? AND item_id=? AND is_buy=?)"
+            ]
+          }
+        ],
+        "settings": null
+      },
+      "settings": {
+        "journal_mode=wal synchronous=2 cache_size=-2000 busy_timeout=5000 wal_autocheckpoint=1000 mmap_size=0 temp_store=0 fullfsync=0 checkpoint_fullfsync=0": 1
+      }
+    },
+    {
+      "workload": "lookup",
+      "engine": "blood",
+      "requests": 2000,
+      "elapsed_ns": 5462583,
+      "calls": {
+        "connects": 0,
+        "prepares": 0,
+        "runs": 2000,
+        "rows": 2000,
+        "connect_ns": 0,
+        "sql_ns": 4106185,
+        "row_ns": 0,
+        "statements": [
+          {
+            "sql": "SELECT price FROM ge_offers\n\t\t WHERE user_id = ? AND character_id = ? AND item_id = ? AND is_buy = ? AND pairing = 'none'\n\t\t ORDER BY COALESCE(completed_at_ms, posted_at_ms, 0) DESC, uuid DESC\n\t\t LIMIT 1",
+            "args": [
+              "ee14359d-a7c3-4491-9b6f-8629b371e927",
+              "35bc0e3a-ac72-43cb-9999-b6358a70d104",
+              40,
+              1
+            ],
+            "runs": 2000,
+            "rows": 2000,
+            "plan": [
+              "SEARCH ge_offers USING INDEX offers_character_item_last_move (user_id=? AND character_id=? AND item_id=? AND is_buy=?)"
+            ]
+          }
+        ],
+        "settings": null
+      },
+      "settings": {
+        "journal_mode=wal synchronous=2 cache_size=-2000 busy_timeout=5000 wal_autocheckpoint=1000 mmap_size=0 temp_store=0 fullfsync=0 checkpoint_fullfsync=0": 1
+      }
+    },
+    {
+      "workload": "decision",
+      "engine": "reference",
+      "requests": 1000,
+      "elapsed_ns": 59801000,
+      "calls": {
+        "connects": 0,
+        "prepares": 0,
+        "runs": 5000,
+        "rows": 1000,
+        "connect_ns": 0,
+        "sql_ns": 56694341,
+        "row_ns": 0,
+        "statements": [
+          {
+            "sql": "BEGIN IMMEDIATE",
+            "args": [],
+            "runs": 1000,
+            "rows": 0,
+            "plan": null
+          },
+          {
+            "sql": "SELECT buy_price, sell_price, qty, net_unit FROM suggestions\n\t\t\t WHERE user_id = ? AND character_id = ? AND recommendation_id = ? AND item_id = ?",
+            "args": [
+              "ee14359d-a7c3-4491-9b6f-8629b371e927",
+              "35bc0e3a-ac72-43cb-9999-b6358a70d104",
+              813,
+              4
+            ],
+            "runs": 1000,
+            "rows": 1000,
+            "plan": [
+              "SEARCH suggestions USING PRIMARY KEY (user_id=? AND character_id=? AND recommendation_id=? AND item_id=?)"
+            ]
+          },
+          {
+            "sql": "SELECT recommendation_id, item_id, action, buy, sell, qty, net_unit FROM decisions\n\t\t\t WHERE user_id = ? AND character_id = ? AND decision_id = ?",
+            "args": [
+              "ee14359d-a7c3-4491-9b6f-8629b371e927",
+              "35bc0e3a-ac72-43cb-9999-b6358a70d104",
+              "decision-1999"
+            ],
+            "runs": 1000,
+            "rows": 0,
+            "plan": [
+              "SEARCH decisions USING INDEX decisions_character_decision (user_id=? AND character_id=? AND decision_id=?)"
+            ]
+          },
+          {
+            "sql": "INSERT INTO decisions (user_id, character_id, device_id, decided_at_ms, recommendation_id, item_id, action,\n\t\t                        buy, sell, qty, net_unit, offer_uuid, decision_id)\n\t\t VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            "args": [
+              "ee14359d-a7c3-4491-9b6f-8629b371e927",
+              "35bc0e3a-ac72-43cb-9999-b6358a70d104",
+              null,
+              1780000001999,
+              813,
+              4,
+              "skip",
+              599,
+              619,
+              10,
+              17.5,
+              null,
+              "decision-1999"
+            ],
+            "runs": 1000,
+            "rows": 0,
+            "plan": null
+          },
+          {
+            "sql": "COMMIT",
+            "args": [],
+            "runs": 1000,
+            "rows": 0,
+            "plan": null
+          }
+        ],
+        "settings": null
+      },
+      "settings": {
+        "journal_mode=wal synchronous=2 cache_size=-2000 busy_timeout=5000 wal_autocheckpoint=1000 mmap_size=0 temp_store=0 fullfsync=0 checkpoint_fullfsync=0": 1
+      }
+    },
+    {
+      "workload": "decision",
+      "engine": "blood",
+      "requests": 1000,
+      "elapsed_ns": 46224958,
+      "calls": {
+        "connects": 0,
+        "prepares": 0,
+        "runs": 5000,
+        "rows": 1000,
+        "connect_ns": 0,
+        "sql_ns": 43227458,
+        "row_ns": 0,
+        "statements": [
+          {
+            "sql": "BEGIN IMMEDIATE",
+            "args": [],
+            "runs": 1000,
+            "rows": 0,
+            "plan": null
+          },
+          {
+            "sql": "SELECT buy_price, sell_price, qty, net_unit FROM suggestions\n\t\t\t WHERE user_id = ? AND character_id = ? AND recommendation_id = ? AND item_id = ?",
+            "args": [
+              "ee14359d-a7c3-4491-9b6f-8629b371e927",
+              "35bc0e3a-ac72-43cb-9999-b6358a70d104",
+              813,
+              4
+            ],
+            "runs": 1000,
+            "rows": 1000,
+            "plan": [
+              "SEARCH suggestions USING PRIMARY KEY (user_id=? AND character_id=? AND recommendation_id=? AND item_id=?)"
+            ]
+          },
+          {
+            "sql": "SELECT recommendation_id, item_id, action, buy, sell, qty, net_unit FROM decisions\n\t\t\t WHERE user_id = ? AND character_id = ? AND decision_id = ?",
+            "args": [
+              "ee14359d-a7c3-4491-9b6f-8629b371e927",
+              "35bc0e3a-ac72-43cb-9999-b6358a70d104",
+              "decision-1999"
+            ],
+            "runs": 1000,
+            "rows": 0,
+            "plan": [
+              "SEARCH decisions USING INDEX decisions_character_decision (user_id=? AND character_id=? AND decision_id=?)"
+            ]
+          },
+          {
+            "sql": "INSERT INTO decisions (user_id, character_id, device_id, decided_at_ms, recommendation_id, item_id, action,\n\t\t                        buy, sell, qty, net_unit, offer_uuid, decision_id)\n\t\t VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            "args": [
+              "ee14359d-a7c3-4491-9b6f-8629b371e927",
+              "35bc0e3a-ac72-43cb-9999-b6358a70d104",
+              null,
+              1780000001999,
+              813,
+              4,
+              "skip",
+              599,
+              619,
+              10,
+              17.5,
+              null,
+              "decision-1999"
+            ],
+            "runs": 1000,
+            "rows": 0,
+            "plan": null
+          },
+          {
+            "sql": "COMMIT",
+            "args": [],
+            "runs": 1000,
+            "rows": 0,
+            "plan": null
+          }
+        ],
+        "settings": null
+      },
+      "settings": {
+        "journal_mode=wal synchronous=2 cache_size=-2000 busy_timeout=5000 wal_autocheckpoint=1000 mmap_size=0 temp_store=0 fullfsync=0 checkpoint_fullfsync=0": 1
+      }
+    },
+    {
+      "workload": "window",
+      "engine": "reference",
+      "requests": 48,
+      "elapsed_ns": 1031659000,
+      "calls": {
+        "connects": 0,
+        "prepares": 48,
+        "runs": 216000,
+        "rows": 0,
+        "connect_ns": 0,
+        "sql_ns": 963439351,
+        "row_ns": 0,
+        "statements": [
+          {
+            "sql": "INSERT OR REPLACE INTO five_minute\n\t\t(ts, item_id, avg_high_price, avg_low_price, high_price_volume, low_price_volume)\n\t\tVALUES (?, ?, ?, ?, ?, ?)",
+            "args": [
+              737700,
+              3817,
+              722419,
+              1322369,
+              2319,
+              793
+            ],
+            "runs": 216000,
+            "rows": 0,
+            "plan": null
+          }
+        ],
+        "settings": null
+      },
+      "settings": {
+        "journal_mode=wal synchronous=2 cache_size=-2000 busy_timeout=5000 wal_autocheckpoint=1000 mmap_size=0 temp_store=0 fullfsync=0 checkpoint_fullfsync=0": 1
+      }
+    },
+    {
+      "workload": "window",
+      "engine": "blood",
+      "requests": 48,
+      "elapsed_ns": 273021584,
+      "calls": {
+        "connects": 0,
+        "prepares": 48,
+        "runs": 216000,
+        "rows": 0,
+        "connect_ns": 0,
+        "sql_ns": 219094015,
+        "row_ns": 0,
+        "statements": [
+          {
+            "sql": "INSERT OR REPLACE INTO five_minute\n\t\t(ts, item_id, avg_high_price, avg_low_price, high_price_volume, low_price_volume)\n\t\tVALUES (?, ?, ?, ?, ?, ?)",
+            "args": [
+              737700,
+              3695,
+              1945481,
+              1845431,
+              381,
+              2113
+            ],
+            "runs": 216000,
+            "rows": 0,
+            "plan": null
+          }
+        ],
+        "settings": null
+      },
+      "settings": {
+        "journal_mode=wal synchronous=2 cache_size=-2000 busy_timeout=5000 wal_autocheckpoint=1000 mmap_size=0 temp_store=0 fullfsync=0 checkpoint_fullfsync=0": 1
+      }
+    },
+    {
+      "workload": "rollup",
+      "engine": "reference",
+      "requests": 168,
+      "elapsed_ns": 3046020042,
+      "calls": {
+        "connects": 0,
+        "prepares": 1680,
+        "runs": 301728,
+        "rows": 3901128,
+        "connect_ns": 0,
+        "sql_ns": 1737153524,
+        "row_ns": 887728224,
+        "statements": [
+          {
+            "sql": "INSERT OR REPLACE INTO five_minute\n\t\t(ts, item_id, avg_high_price, avg_low_price, high_price_volume, low_price_volume)\n\t\tVALUES (?, ?, ?, ?, ?, ?)",
+            "args": [
+              604800,
+              1787,
+              1000,
+              900,
+              336,
+              1
+            ],
+            "runs": 168,
+            "rows": 0,
+            "plan": null
+          },
+          {
+            "sql": "SELECT hour FROM hourly_rolled WHERE hour BETWEEN ? AND ? AND bid_quantile = ?",
+            "args": [
+              604800,
+              604800,
+              0.3
+            ],
+            "runs": 168,
+            "rows": 0,
+            "plan": [
+              "SEARCH hourly_rolled USING INTEGER PRIMARY KEY (rowid\u003e? AND rowid\u003c?)"
+            ]
+          },
+          {
+            "sql": "BEGIN IMMEDIATE",
+            "args": [],
+            "runs": 168,
+            "rows": 0,
+            "plan": null
+          },
+          {
+            "sql": "SELECT item_id, ts, avg_high_price, avg_low_price, high_price_volume, low_price_volume\n\t\tFROM five_minute f\n\t\tWHERE ts BETWEEN ? AND ? ORDER BY f.ts ASC, f.item_id ASC",
+            "args": [
+              604800,
+              608399
+            ],
+            "runs": 168,
+            "rows": 3600744,
+            "plan": [
+              "SEARCH f USING PRIMARY KEY (ts\u003e? AND ts\u003c?)"
+            ]
+          },
+          {
+            "sql": "DELETE FROM hourly WHERE hour = ?",
+            "args": [
+              604800
+            ],
+            "runs": 168,
+            "rows": 0,
+            "plan": null
+          },
+          {
+            "sql": "INSERT INTO hourly\n\t\t(hour, item_id, ask_vwap, bid_vwap, ask_q, bid_q, ask_volume, bid_volume)\n\t\tVALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            "args": [
+              604800,
+              870,
+              868752.6493598862,
+              568106.9368165904,
+              1031520,
+              615632,
+              29526,
+              18565
+            ],
+            "runs": 300216,
+            "rows": 0,
+            "plan": null
+          },
+          {
+            "sql": "INSERT OR REPLACE INTO hourly_rolled (hour, bid_quantile) VALUES (?, ?)",
+            "args": [
+              604800,
+              0.3
+            ],
+            "runs": 168,
+            "rows": 0,
+            "plan": null
+          },
+          {
+            "sql": "COMMIT",
+            "args": [],
+            "runs": 168,
+            "rows": 0,
+            "plan": null
+          },
+          {
+            "sql": "SELECT hour, bid_quantile FROM hourly_rolled WHERE hour BETWEEN ? AND ? ORDER BY hour",
+            "args": [
+              604800,
+              604800
+            ],
+            "runs": 168,
+            "rows": 168,
+            "plan": [
+              "SEARCH hourly_rolled USING INTEGER PRIMARY KEY (rowid\u003e? AND rowid\u003c?)"
+            ]
+          },
+          {
+            "sql": "SELECT item_id, hour, ask_vwap, bid_vwap, ask_q, bid_q, ask_volume, bid_volume\n\t\t FROM hourly\n\t\t WHERE hour BETWEEN ? AND ?\n\t\t ORDER BY hour ASC, item_id ASC",
+            "args": [
+              604800,
+              604800
+            ],
+            "runs": 168,
+            "rows": 300216,
+            "plan": [
+              "SEARCH hourly USING PRIMARY KEY (hour\u003e? AND hour\u003c?)"
+            ]
+          }
+        ],
+        "settings": null
+      },
+      "settings": {
+        "journal_mode=wal synchronous=2 cache_size=-2000 busy_timeout=5000 wal_autocheckpoint=1000 mmap_size=0 temp_store=0 fullfsync=0 checkpoint_fullfsync=0": 1
+      }
+    },
+    {
+      "workload": "rollup",
+      "engine": "blood",
+      "requests": 168,
+      "elapsed_ns": 2187058541,
+      "calls": {
+        "connects": 0,
+        "prepares": 1680,
+        "runs": 301728,
+        "rows": 3901128,
+        "connect_ns": 0,
+        "sql_ns": 938475159,
+        "row_ns": 843966491,
+        "statements": [
+          {
+            "sql": "INSERT OR REPLACE INTO five_minute\n\t\t(ts, item_id, avg_high_price, avg_low_price, high_price_volume, low_price_volume)\n\t\tVALUES (?, ?, ?, ?, ?, ?)",
+            "args": [
+              604800,
+              1787,
+              1000,
+              900,
+              336,
+              1
+            ],
+            "runs": 168,
+            "rows": 0,
+            "plan": null
+          },
+          {
+            "sql": "SELECT hour FROM hourly_rolled WHERE hour BETWEEN ? AND ? AND bid_quantile = ?",
+            "args": [
+              604800,
+              604800,
+              0.3
+            ],
+            "runs": 168,
+            "rows": 0,
+            "plan": [
+              "SEARCH hourly_rolled USING INTEGER PRIMARY KEY (rowid\u003e? AND rowid\u003c?)"
+            ]
+          },
+          {
+            "sql": "BEGIN IMMEDIATE",
+            "args": [],
+            "runs": 168,
+            "rows": 0,
+            "plan": null
+          },
+          {
+            "sql": "SELECT item_id, ts, avg_high_price, avg_low_price, high_price_volume, low_price_volume\n\t\tFROM five_minute f\n\t\tWHERE ts BETWEEN ? AND ? ORDER BY f.ts ASC, f.item_id ASC",
+            "args": [
+              604800,
+              608399
+            ],
+            "runs": 168,
+            "rows": 3600744,
+            "plan": [
+              "SEARCH f USING PRIMARY KEY (ts\u003e? AND ts\u003c?)"
+            ]
+          },
+          {
+            "sql": "DELETE FROM hourly WHERE hour = ?",
+            "args": [
+              604800
+            ],
+            "runs": 168,
+            "rows": 0,
+            "plan": null
+          },
+          {
+            "sql": "INSERT INTO hourly\n\t\t(hour, item_id, ask_vwap, bid_vwap, ask_q, bid_q, ask_volume, bid_volume)\n\t\tVALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            "args": [
+              604800,
+              859,
+              1729688.0879926067,
+              1354983.101693915,
+              1895339,
+              1355694,
+              30298,
+              16943
+            ],
+            "runs": 300216,
+            "rows": 0,
+            "plan": null
+          },
+          {
+            "sql": "INSERT OR REPLACE INTO hourly_rolled (hour, bid_quantile) VALUES (?, ?)",
+            "args": [
+              604800,
+              0.3
+            ],
+            "runs": 168,
+            "rows": 0,
+            "plan": null
+          },
+          {
+            "sql": "COMMIT",
+            "args": [],
+            "runs": 168,
+            "rows": 0,
+            "plan": null
+          },
+          {
+            "sql": "SELECT hour, bid_quantile FROM hourly_rolled WHERE hour BETWEEN ? AND ? ORDER BY hour",
+            "args": [
+              604800,
+              604800
+            ],
+            "runs": 168,
+            "rows": 168,
+            "plan": [
+              "SEARCH hourly_rolled USING INTEGER PRIMARY KEY (rowid\u003e? AND rowid\u003c?)"
+            ]
+          },
+          {
+            "sql": "SELECT item_id, hour, ask_vwap, bid_vwap, ask_q, bid_q, ask_volume, bid_volume\n\t\t FROM hourly\n\t\t WHERE hour BETWEEN ? AND ?\n\t\t ORDER BY hour ASC, item_id ASC",
+            "args": [
+              604800,
+              604800
+            ],
+            "runs": 168,
+            "rows": 300216,
+            "plan": [
+              "SEARCH hourly USING PRIMARY KEY (hour\u003e? AND hour\u003c?)"
+            ]
+          }
+        ],
+        "settings": null
+      },
+      "settings": {
+        "journal_mode=wal synchronous=2 cache_size=-2000 busy_timeout=5000 wal_autocheckpoint=1000 mmap_size=0 temp_store=0 fullfsync=0 checkpoint_fullfsync=0": 1
+      }
+    },
+    {
+      "workload": "quote",
+      "engine": "reference",
+      "requests": 100,
+      "elapsed_ns": 740552709,
+      "calls": {
+        "connects": 0,
+        "prepares": 100,
+        "runs": 100,
+        "rows": 201600,
+        "connect_ns": 0,
+        "sql_ns": 688431031,
+        "row_ns": 41490146,
+        "statements": [
+          {
+            "sql": "WITH RECURSIVE bucket(ts) AS (\n\t\t\t\tSELECT (SELECT min(ts) FROM five_minute WHERE ts BETWEEN ?1 AND ?2)\n\t\t\t\tUNION ALL\n\t\t\t\tSELECT (SELECT min(ts) FROM five_minute WHERE ts \u003e bucket.ts AND ts \u003c= ?2)\n\t\t\t\tFROM bucket WHERE bucket.ts IS NOT NULL\n\t\t\t)\n\t\t\tSELECT f.item_id, f.ts, f.avg_high_price, f.avg_low_price, f.high_price_volume, f.low_price_volume\n\t\t\tFROM bucket CROSS JOIN five_minute f ON f.ts = bucket.ts\n\t\t\tWHERE f.item_id IN (?) ORDER BY f.ts ASC, f.item_id ASC",
+            "args": [
+              3600,
+              608399,
+              226
+            ],
+            "runs": 100,
+            "rows": 201600,
+            "plan": [
+              "CO-ROUTINE bucket",
+              "SETUP",
+              "SCAN CONSTANT ROW",
+              "SCALAR SUBQUERY 1",
+              "SEARCH five_minute USING PRIMARY KEY (ts\u003e? AND ts\u003c?)",
+              "RECURSIVE STEP",
+              "SCAN bucket",
+              "CORRELATED SCALAR SUBQUERY 3",
+              "SEARCH five_minute USING PRIMARY KEY (ts\u003e? AND ts\u003c?)",
+              "SCAN bucket",
+              "SEARCH f USING PRIMARY KEY (ts=? AND item_id=?)",
+              "USE TEMP B-TREE FOR ORDER BY"
+            ]
+          }
+        ],
+        "settings": null
+      },
+      "settings": {
+        "journal_mode=wal synchronous=2 cache_size=-2000 busy_timeout=5000 wal_autocheckpoint=1000 mmap_size=0 temp_store=0 fullfsync=0 checkpoint_fullfsync=0": 1
+      }
+    },
+    {
+      "workload": "quote",
+      "engine": "blood",
+      "requests": 100,
+      "elapsed_ns": 428257833,
+      "calls": {
+        "connects": 0,
+        "prepares": 100,
+        "runs": 100,
+        "rows": 201600,
+        "connect_ns": 0,
+        "sql_ns": 378536662,
+        "row_ns": 39838095,
+        "statements": [
+          {
+            "sql": "WITH RECURSIVE bucket(ts) AS (\n\t\t\t\tSELECT (SELECT min(ts) FROM five_minute WHERE ts BETWEEN ?1 AND ?2)\n\t\t\t\tUNION ALL\n\t\t\t\tSELECT (SELECT min(ts) FROM five_minute WHERE ts \u003e bucket.ts AND ts \u003c= ?2)\n\t\t\t\tFROM bucket WHERE bucket.ts IS NOT NULL\n\t\t\t)\n\t\t\tSELECT f.item_id, f.ts, f.avg_high_price, f.avg_low_price, f.high_price_volume, f.low_price_volume\n\t\t\tFROM bucket CROSS JOIN five_minute f ON f.ts = bucket.ts\n\t\t\tWHERE f.item_id IN (?) ORDER BY f.ts ASC, f.item_id ASC",
+            "args": [
+              3600,
+              608399,
+              226
+            ],
+            "runs": 100,
+            "rows": 201600,
+            "plan": [
+              "CO-ROUTINE bucket",
+              "SETUP",
+              "SCAN CONSTANT ROW",
+              "SCALAR SUBQUERY 1",
+              "SEARCH five_minute USING PRIMARY KEY (ts\u003e? AND ts\u003c?)",
+              "RECURSIVE STEP",
+              "SCAN bucket",
+              "CORRELATED SCALAR SUBQUERY 3",
+              "SEARCH five_minute USING PRIMARY KEY (ts\u003e? AND ts\u003c?)",
+              "SCAN bucket",
+              "SEARCH f USING PRIMARY KEY (ts=? AND item_id=?)",
+              "USE TEMP B-TREE FOR ORDER BY"
+            ]
+          }
+        ],
+        "settings": null
+      },
+      "settings": {
+        "journal_mode=wal synchronous=2 cache_size=-2000 busy_timeout=5000 wal_autocheckpoint=1000 mmap_size=0 temp_store=0 fullfsync=0 checkpoint_fullfsync=0": 1
+      }
+    },
+    {
+      "workload": "quote-grown",
+      "engine": "reference",
+      "requests": 100,
+      "elapsed_ns": 935505334,
+      "calls": {
+        "connects": 0,
+        "prepares": 100,
+        "runs": 100,
+        "rows": 201600,
+        "connect_ns": 0,
+        "sql_ns": 883570559,
+        "row_ns": 41197294,
+        "statements": [
+          {
+            "sql": "WITH RECURSIVE bucket(ts) AS (\n\t\t\t\tSELECT (SELECT min(ts) FROM five_minute WHERE ts BETWEEN ?1 AND ?2)\n\t\t\t\tUNION ALL\n\t\t\t\tSELECT (SELECT min(ts) FROM five_minute WHERE ts \u003e bucket.ts AND ts \u003c= ?2)\n\t\t\t\tFROM bucket WHERE bucket.ts IS NOT NULL\n\t\t\t)\n\t\t\tSELECT f.item_id, f.ts, f.avg_high_price, f.avg_low_price, f.high_price_volume, f.low_price_volume\n\t\t\tFROM bucket CROSS JOIN five_minute f ON f.ts = bucket.ts\n\t\t\tWHERE f.item_id IN (?) ORDER BY f.ts ASC, f.item_id ASC",
+            "args": [
+              3600,
+              608399,
+              226
+            ],
+            "runs": 100,
+            "rows": 201600,
+            "plan": [
+              "CO-ROUTINE bucket",
+              "SETUP",
+              "SCAN CONSTANT ROW",
+              "SCALAR SUBQUERY 1",
+              "SEARCH five_minute USING PRIMARY KEY (ts\u003e? AND ts\u003c?)",
+              "RECURSIVE STEP",
+              "SCAN bucket",
+              "CORRELATED SCALAR SUBQUERY 3",
+              "SEARCH five_minute USING PRIMARY KEY (ts\u003e? AND ts\u003c?)",
+              "SCAN bucket",
+              "SEARCH f USING PRIMARY KEY (ts=? AND item_id=?)",
+              "USE TEMP B-TREE FOR ORDER BY"
+            ]
+          }
+        ],
+        "settings": null
+      },
+      "settings": {
+        "journal_mode=wal synchronous=2 cache_size=-2000 busy_timeout=5000 wal_autocheckpoint=1000 mmap_size=0 temp_store=0 fullfsync=0 checkpoint_fullfsync=0": 1
+      }
+    },
+    {
+      "workload": "quote-grown",
+      "engine": "blood",
+      "requests": 100,
+      "elapsed_ns": 584093875,
+      "calls": {
+        "connects": 0,
+        "prepares": 100,
+        "runs": 100,
+        "rows": 201600,
+        "connect_ns": 0,
+        "sql_ns": 534098055,
+        "row_ns": 39932020,
+        "statements": [
+          {
+            "sql": "WITH RECURSIVE bucket(ts) AS (\n\t\t\t\tSELECT (SELECT min(ts) FROM five_minute WHERE ts BETWEEN ?1 AND ?2)\n\t\t\t\tUNION ALL\n\t\t\t\tSELECT (SELECT min(ts) FROM five_minute WHERE ts \u003e bucket.ts AND ts \u003c= ?2)\n\t\t\t\tFROM bucket WHERE bucket.ts IS NOT NULL\n\t\t\t)\n\t\t\tSELECT f.item_id, f.ts, f.avg_high_price, f.avg_low_price, f.high_price_volume, f.low_price_volume\n\t\t\tFROM bucket CROSS JOIN five_minute f ON f.ts = bucket.ts\n\t\t\tWHERE f.item_id IN (?) ORDER BY f.ts ASC, f.item_id ASC",
+            "args": [
+              3600,
+              608399,
+              226
+            ],
+            "runs": 100,
+            "rows": 201600,
+            "plan": [
+              "CO-ROUTINE bucket",
+              "SETUP",
+              "SCAN CONSTANT ROW",
+              "SCALAR SUBQUERY 1",
+              "SEARCH five_minute USING PRIMARY KEY (ts\u003e? AND ts\u003c?)",
+              "RECURSIVE STEP",
+              "SCAN bucket",
+              "CORRELATED SCALAR SUBQUERY 3",
+              "SEARCH five_minute USING PRIMARY KEY (ts\u003e? AND ts\u003c?)",
+              "SCAN bucket",
+              "SEARCH f USING PRIMARY KEY (ts=? AND item_id=?)",
+              "USE TEMP B-TREE FOR ORDER BY"
+            ]
+          }
+        ],
+        "settings": null
+      },
+      "settings": {
+        "journal_mode=wal synchronous=2 cache_size=-2000 busy_timeout=5000 wal_autocheckpoint=1000 mmap_size=0 temp_store=0 fullfsync=0 checkpoint_fullfsync=0": 1
+      }
+    },
+    {
+      "workload": "scan",
+      "engine": "reference",
+      "requests": 100,
+      "elapsed_ns": 637022750,
+      "calls": {
+        "connects": 0,
+        "prepares": 100,
+        "runs": 100,
+        "rows": 1786000,
+        "connect_ns": 0,
+        "sql_ns": 389778904,
+        "row_ns": 172604385,
+        "statements": [
+          {
+            "sql": "SELECT ts, item_id, high_price_volume + low_price_volume AS vol\n\t\t FROM five_minute\n\t\t WHERE ts BETWEEN ? AND ?\n\t\t ORDER BY ts ASC, item_id ASC",
+            "args": [
+              53100,
+              55800
+            ],
+            "runs": 100,
+            "rows": 1786000,
+            "plan": [
+              "SEARCH five_minute USING PRIMARY KEY (ts\u003e? AND ts\u003c?)"
+            ]
+          }
+        ],
+        "settings": null
+      },
+      "settings": {
+        "journal_mode=wal synchronous=2 cache_size=-2000 busy_timeout=5000 wal_autocheckpoint=1000 mmap_size=0 temp_store=0 fullfsync=0 checkpoint_fullfsync=0": 1
+      }
+    },
+    {
+      "workload": "scan",
+      "engine": "blood",
+      "requests": 100,
+      "elapsed_ns": 434812917,
+      "calls": {
+        "connects": 0,
+        "prepares": 100,
+        "runs": 100,
+        "rows": 1786000,
+        "connect_ns": 0,
+        "sql_ns": 188641544,
+        "row_ns": 162797449,
+        "statements": [
+          {
+            "sql": "SELECT ts, item_id, high_price_volume + low_price_volume AS vol\n\t\t FROM five_minute\n\t\t WHERE ts BETWEEN ? AND ?\n\t\t ORDER BY ts ASC, item_id ASC",
+            "args": [
+              53100,
+              55800
+            ],
+            "runs": 100,
+            "rows": 1786000,
+            "plan": [
+              "SEARCH five_minute USING PRIMARY KEY (ts\u003e? AND ts\u003c?)"
+            ]
+          }
+        ],
+        "settings": null
+      },
+      "settings": {
+        "journal_mode=wal synchronous=2 cache_size=-2000 busy_timeout=5000 wal_autocheckpoint=1000 mmap_size=0 temp_store=0 fullfsync=0 checkpoint_fullfsync=0": 1
+      }
+    }
+  ],
+  "visits": {
+    "decision": [
+      {
+        "sql": "SELECT buy_price, sell_price, qty, net_unit FROM suggestions\n\t\t\t WHERE user_id = ? AND character_id = ? AND recommendation_id = ? AND item_id = ?",
+        "rows": 1,
+        "visited": 1,
+        "sorts": 0,
+        "auto_index": 0,
+        "spilled": 0
+      },
+      {
+        "sql": "SELECT recommendation_id, item_id, action, buy, sell, qty, net_unit FROM decisions\n\t\t\t WHERE user_id = ? AND character_id = ? AND decision_id = ?",
+        "rows": 1,
+        "visited": 1,
+        "sorts": 0,
+        "auto_index": 0,
+        "spilled": 0
+      }
+    ],
+    "lookup": [
+      {
+        "sql": "SELECT price FROM ge_offers\n\t\t WHERE user_id = ? AND character_id = ? AND item_id = ? AND is_buy = ? AND pairing = 'none'\n\t\t ORDER BY COALESCE(completed_at_ms, posted_at_ms, 0) DESC, uuid DESC\n\t\t LIMIT 1",
+        "rows": 1,
+        "visited": 1,
+        "sorts": 0,
+        "auto_index": 0,
+        "spilled": 0
+      }
+    ],
+    "quote": [
+      {
+        "sql": "WITH RECURSIVE bucket(ts) AS (\n\t\t\t\tSELECT (SELECT min(ts) FROM five_minute WHERE ts BETWEEN ?1 AND ?2)\n\t\t\t\tUNION ALL\n\t\t\t\tSELECT (SELECT min(ts) FROM five_minute WHERE ts \u003e bucket.ts AND ts \u003c= ?2)\n\t\t\t\tFROM bucket WHERE bucket.ts IS NOT NULL\n\t\t\t)\n\t\t\tSELECT f.item_id, f.ts, f.avg_high_price, f.avg_low_price, f.high_price_volume, f.low_price_volume\n\t\t\tFROM bucket CROSS JOIN five_minute f ON f.ts = bucket.ts\n\t\t\tWHERE f.item_id IN (?) ORDER BY f.ts ASC, f.item_id ASC",
+        "rows": 2016,
+        "visited": 8066,
+        "sorts": 1,
+        "auto_index": 0,
+        "spilled": 0
+      }
+    ],
+    "quote-grown": [
+      {
+        "sql": "WITH RECURSIVE bucket(ts) AS (\n\t\t\t\tSELECT (SELECT min(ts) FROM five_minute WHERE ts BETWEEN ?1 AND ?2)\n\t\t\t\tUNION ALL\n\t\t\t\tSELECT (SELECT min(ts) FROM five_minute WHERE ts \u003e bucket.ts AND ts \u003c= ?2)\n\t\t\t\tFROM bucket WHERE bucket.ts IS NOT NULL\n\t\t\t)\n\t\t\tSELECT f.item_id, f.ts, f.avg_high_price, f.avg_low_price, f.high_price_volume, f.low_price_volume\n\t\t\tFROM bucket CROSS JOIN five_minute f ON f.ts = bucket.ts\n\t\t\tWHERE f.item_id IN (?) ORDER BY f.ts ASC, f.item_id ASC",
+        "rows": 2016,
+        "visited": 8066,
+        "sorts": 1,
+        "auto_index": 0,
+        "spilled": 0
+      }
+    ],
+    "rollup": [
+      {
+        "sql": "SELECT hour FROM hourly_rolled WHERE hour BETWEEN ? AND ? AND bid_quantile = ?",
+        "rows": 1,
+        "visited": 1,
+        "sorts": 0,
+        "auto_index": 0,
+        "spilled": 0
+      },
+      {
+        "sql": "SELECT item_id, ts, avg_high_price, avg_low_price, high_price_volume, low_price_volume\n\t\tFROM five_minute f\n\t\tWHERE ts BETWEEN ? AND ? ORDER BY f.ts ASC, f.item_id ASC",
+        "rows": 21433,
+        "visited": 21433,
+        "sorts": 0,
+        "auto_index": 0,
+        "spilled": 0
+      },
+      {
+        "sql": "SELECT hour, bid_quantile FROM hourly_rolled WHERE hour BETWEEN ? AND ? ORDER BY hour",
+        "rows": 1,
+        "visited": 1,
+        "sorts": 0,
+        "auto_index": 0,
+        "spilled": 0
+      },
+      {
+        "sql": "SELECT item_id, hour, ask_vwap, bid_vwap, ask_q, bid_q, ask_volume, bid_volume\n\t\t FROM hourly\n\t\t WHERE hour BETWEEN ? AND ?\n\t\t ORDER BY hour ASC, item_id ASC",
+        "rows": 1787,
+        "visited": 1787,
+        "sorts": 0,
+        "auto_index": 0,
+        "spilled": 0
+      }
+    ],
+    "scan": [
+      {
+        "sql": "SELECT ts, item_id, high_price_volume + low_price_volume AS vol\n\t\t FROM five_minute\n\t\t WHERE ts BETWEEN ? AND ?\n\t\t ORDER BY ts ASC, item_id ASC",
+        "rows": 17860,
+        "visited": 17860,
+        "sorts": 0,
+        "auto_index": 0,
+        "spilled": 0
+      }
+    ],
+    "window": null
+  },
+  "scans": {
+    "grown.db": [
+      {
+        "engine": "reference",
+        "rows": 36005760,
+        "sum": 144005048459,
+        "ns": 9953670791,
+        "peak": 28262400
+      },
+      {
+        "engine": "blood",
+        "rows": 36005760,
+        "sum": 144005048459,
+        "ns": 5924300708,
+        "peak": 24215552
+      }
+    ],
+    "market.db": [
+      {
+        "engine": "reference",
+        "rows": 3600576,
+        "sum": 14400506640,
+        "ns": 974531416,
+        "peak": 28246016
+      },
+      {
+        "engine": "blood",
+        "rows": 3600576,
+        "sum": 14400506640,
+        "ns": 592934000,
+        "peak": 22921216
+      }
+    ]
+  }
+}

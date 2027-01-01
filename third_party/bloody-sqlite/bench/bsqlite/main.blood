@@ -1,0 +1,183 @@
+namespace bsqlite_bench
+
+/// 20 ASCII bytes: "row-" and 16 decimal digits of `k`.
+priv fn make_text(k: u64) -> [u8; 20] {
+    let b: [u8; 20] = [0; 20]
+    b[0] = 114u8
+    b[1] = 111u8
+    b[2] = 119u8
+    b[3] = 45u8
+    let x = k
+    for p in 0..16u64 {
+        b[19u64 - p] = 48u8 + (x % 10).to_u8()
+        x = x / 10
+    }
+    b
+}
+
+priv fn value_of(k: u64) -> i64 {
+    ((k * 13 + 7) % 1000).to_i64()
+}
+
+priv fn close_stmt(move st: bsqlite.Statement, mut db: bsqlite.Database) needs { std.sys.Fs } fails { bsqlite.Error } {
+    match bsqlite.Statement.finish(move st, mut db) {
+        .Closed => (),
+        .Failed(e) => fail e,
+        .WrongOwner(still) => {
+            match bsqlite.Statement.release_closed(move still) {
+                .None => fail .Usage,
+                .Some(live) => close_stmt(move live, mut db)?,
+            }
+        },
+    }
+}
+
+priv fn col_int(st: bsqlite.Statement, c: u32) -> i64 fails { bsqlite.Error } {
+    let v = st.column(c)?
+    match v {
+        .Int(x) => x,
+        _ => fail .Corrupt,
+    }
+}
+
+priv fn count_other(path: str) -> i64 needs { std.sys.Fs } fails { bsqlite.Error } {
+    let exists: bool = try { std.sys.Fs.exists(path)? } catch { _ => fail .Io }
+    if !exists { return -1 }
+    let r = bsqlite.Database.open(path)?
+    defer bsqlite.Database.close(move r)
+    let rs = r.query("SELECT count(*) FROM bench")?
+    if rs.rows.len() != 1 || rs.rows[0].vals.len() != 1 { fail .Corrupt }
+    match rs.rows[0].vals[0] {
+        .Int(x) => x,
+        _ => fail .Corrupt,
+    }
+}
+
+priv fn run_work(path: str) -> str needs { std.sys.Fs } fails { bsqlite.Error } {
+    let db = bsqlite.Database.open_rw(path)?
+    defer bsqlite.Database.close(move db)
+    let _ = db.exec("PRAGMA journal_mode=WAL")?
+    let _ = db.exec("PRAGMA synchronous=FULL")?
+    let _ = db.exec("PRAGMA fullfsync=ON")?
+    let _ = db.exec("PRAGMA cache_size=-8192")?
+    let _ = db.exec("CREATE TABLE bench(k INTEGER PRIMARY KEY, s TEXT, n INTEGER)")?
+
+    let insert_ns: u64 = 0
+    let t0 = std.perf.now_ns()
+    let _ = db.exec("BEGIN IMMEDIATE")?
+    {
+        let ins = db.prepare("INSERT INTO bench VALUES (?1, ?2, ?3)")?
+        defer close_stmt(move ins, mut db)?
+        for k in 0..1000000u64 {
+            let txt = make_text(k).to_vec()
+            ins.bind(1, bsqlite.OwnedVal.Int(k.to_i64()))?
+            ins.bind(2, bsqlite.OwnedVal.Text(txt))?
+            ins.bind(3, bsqlite.OwnedVal.Int(value_of(k)))?
+            if !(ins.step(mut db)? is .Done) { fail .Corrupt }
+            ins.reset(mut db)?
+        }
+    }
+    let _ = db.exec("COMMIT")?
+    let t1 = std.perf.now_ns()
+    insert_ns = t1 - t0
+
+    let index_ns: u64 = 0
+    t0 = std.perf.now_ns()
+    let _ = db.exec("CREATE INDEX bench_s ON bench(s)")?
+    t1 = std.perf.now_ns()
+    index_ns = t1 - t0
+
+    let lookup_ns: u64 = 0
+    let lookup_sum: i64 = 0
+    t0 = std.perf.now_ns()
+    {
+        let q = db.prepare("SELECT n FROM bench WHERE s = ?1")?
+        defer close_stmt(move q, mut db)?
+        for j in 0..100000u64 {
+            let k = (j * 10) % 1000000
+            let txt = make_text(k).to_vec()
+            q.bind(1, bsqlite.OwnedVal.Text(txt))?
+            if !(q.step(mut db)? is .Row) { fail .NotFound }
+            lookup_sum += col_int(q, 0)?
+            q.reset(mut db)?
+        }
+    }
+    t1 = std.perf.now_ns()
+    lookup_ns = t1 - t0
+
+    let group_ns: u64 = 0
+    let group_count: i64 = 0
+    let group_rows: i64 = 0
+    let group_sum: i64 = 0
+    t0 = std.perf.now_ns()
+    {
+        let q = db.prepare("SELECT count(*), sum(n) FROM bench GROUP BY k % 10")?
+        defer close_stmt(move q, mut db)?
+        while q.step(mut db)? is .Row {
+            group_count += 1
+            group_rows += col_int(q, 0)?
+            group_sum += col_int(q, 1)?
+        }
+    }
+    t1 = std.perf.now_ns()
+    group_ns = t1 - t0
+
+    let txn_ns: u64 = 0
+    t0 = std.perf.now_ns()
+    {
+        let ins = db.prepare("INSERT INTO bench VALUES (?1, ?2, ?3)")?
+        defer close_stmt(move ins, mut db)?
+        for t in 0..1000u64 {
+            let k = 1000000 + t
+            let txt = make_text(k).to_vec()
+            let _ = db.exec("BEGIN IMMEDIATE")?
+            ins.bind(1, bsqlite.OwnedVal.Int(k.to_i64()))?
+            ins.bind(2, bsqlite.OwnedVal.Text(txt))?
+            ins.bind(3, bsqlite.OwnedVal.Int(value_of(k)))?
+            if !(ins.step(mut db)? is .Done) { fail .Corrupt }
+            ins.reset(mut db)?
+            let _ = db.exec("COMMIT")?
+        }
+    }
+    t1 = std.perf.now_ns()
+    txn_ns = t1 - t0
+
+    let rows: i64 = 0
+    let sum_k: i64 = 0
+    let sum_n: i64 = 0
+    {
+        let q = db.prepare("SELECT count(*), sum(k), sum(n) FROM bench")?
+        defer close_stmt(move q, mut db)?
+        if !(q.step(mut db)? is .Row) { fail .NotFound }
+        rows = col_int(q, 0)?
+        sum_k = col_int(q, 1)?
+        sum_n = col_int(q, 2)?
+    }
+
+    let out = "insert_ns=$insert_ns\n"
+    out.push("index_ns=$index_ns\n")
+    out.push("lookup_ns=$lookup_ns\n")
+    out.push("group_ns=$group_ns\n")
+    out.push("txn_ns=$txn_ns\n")
+    out.push("rows=$rows\n")
+    out.push("sum_k=$sum_k\n")
+    out.push("sum_n=$sum_n\n")
+    out.push("lookup_sum=$lookup_sum\n")
+    out.push("group_count=$group_count\n")
+    out.push("group_rows=$group_rows\n")
+    out.push("group_sum=$group_sum\n")
+    out
+}
+
+pub fn main() -> u8 needs { std.sys.Clock, std.sys.Fs, std.sys.Stdio } {
+    let out = try {
+        let s = run_work("bsqlite.db")?
+        let other = count_other("ours.db")?
+        s.push("other_rows=$other\n")
+        s
+    } catch {
+        e => "error bsqlite: ${bsqlite.error_text(e)}\n",
+    }
+    let ok = try { std.sys.Stdio.write_out(std.bytes.of_str(out))?; true } catch { std.sys.IoError { .. } => false }
+    if ok { 0 } else { 1 }
+}
