@@ -524,7 +524,10 @@ pub fn Db.open_part_copy(path: str, force_copy: bool) -> Db needs { DbFlat, std.
     let part = Db.open_new(path)?
     try { snapshot(path, part)? } catch {
         DbError { code, text } => {
-            part.close()?
+            let Db { handle, part: file, .. } = move part
+            let err: [u8; 516] = [0; 516]
+            let _ = DbFlat.close(handle, mut err)
+            discard_part(file)
             fail DbError { code, text }
         },
     }

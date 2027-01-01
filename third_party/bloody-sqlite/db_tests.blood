@@ -1142,11 +1142,11 @@ test "open_part_copy leaves no publishable part after source failure" {
         let path = "${std.test.TempDir.path(t)}/bad.db"
         junk_file(path, 512, 65)?
         Db.open_new(path)?.close_keep()?
-        let refused = try { Db.open_part_copy(path, false)?.close_keep()?; false } catch {
-            DbError { .. } => true,
+        let failure = try { Db.open_part_copy(path, false)?.close_keep()?; 0 } catch {
+            DbError { code, .. } => primary_code(code),
             _ => ?
         }
-        assert refused
+        assert failure == 26 // SQLITE_NOTADB from the source
         assert present("$path.part") == "no"
     }
 }
