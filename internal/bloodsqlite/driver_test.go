@@ -946,15 +946,21 @@ func TestStatementsAfterALostStatementTransaction(t *testing.T) {
 		_, err = stmt.Exec()
 		return err
 	}
-	for _, begin := range []string{"BEGIN IMMEDIATE", "begin", "SAVEPOINT s", "/* why */ BEGIN", "-- why\n BEGIN"} {
+	for _, tc := range []struct{ begin, rollback string }{
+		{"BEGIN IMMEDIATE", "ROLLBACK"},
+		{"begin", "ROLLBACK"},
+		{"SAVEPOINT s", "ROLLBACK"},
+		{"/* why */ BEGIN", "ROLLBACK /* cleanup */"},
+		{"-- why\n BEGIN", "-- cleanup\nrollback/**/transaction; -- done"},
+	} {
 		for _, prepared := range []bool{false, true} {
 			for _, cancelled := range []bool{false, true} {
-				name := fmt.Sprintf("%q prepared=%v cancelled=%v", begin, prepared, cancelled)
+				name := fmt.Sprintf("%q prepared=%v cancelled=%v", tc, prepared, cancelled)
 				c, err := db.Conn(bg)
 				must(t, err)
 				kept, err := c.PrepareContext(bg, "INSERT INTO t VALUES(2)")
 				must(t, err)
-				must(t, run(c, prepared, begin))
+				must(t, run(c, prepared, tc.begin))
 				// Prepared for its argument. After a script or a failure the driver
 				// looks at the transaction anyway, so the case without either
 				// before the failure that counts is the one that shows a missed
@@ -973,7 +979,11 @@ func TestStatementsAfterALostStatementTransaction(t *testing.T) {
 					wantCode(t, name, err, uniqueKey)
 				}
 
-				for _, query := range []string{"INSERT INTO t VALUES(3)", "ROLLBACK TO s", "SAVEPOINT s", "COMMIT", "END", "ROLLBACK; INSERT INTO t VALUES(3)"} {
+				for _, query := range []string{
+					"INSERT INTO t VALUES(3)", "ROLLBACK TO s", "SAVEPOINT s", "COMMIT", "END",
+					"/* ROLLBACK */ INSERT INTO t VALUES(3)", "ROLL/**/BACK",
+					"ROLLBACK; INSERT INTO t VALUES(3)", "ROLLBACK /* cleanup */ TO s /* end */",
+				} {
 					wantCode(t, name+": "+query, run(c, prepared, query), abortRollback)
 				}
 				_, err = kept.Exec()
@@ -983,7 +993,7 @@ func TestStatementsAfterALostStatementTransaction(t *testing.T) {
 				wantCode(t, name+": begin", err, abortRollback)
 
 				// The caller's ROLLBACK acknowledges it, once.
-				must(t, run(c, prepared, "ROLLBACK"))
+				must(t, run(c, prepared, tc.rollback))
 				wantCode(t, name+": second rollback", run(c, prepared, " rollback transaction ; "), 1)
 				if n := value[int](t, c, "SELECT count(*) FROM t"); n != 0 {
 					t.Fatalf("%s: stored %d rows", name, n)

@@ -202,13 +202,21 @@ func (c *conn) ready() error {
 	return nil
 }
 
-var rollback = regexp.MustCompile(`(?i)^\s*ROLLBACK(\s+TRANSACTION)?\s*;?\s*$`)
+var (
+	sqlComment = regexp.MustCompile(`--[^\n\x00]*|/\*[^\x00]*?\*/`)
+	rollback   = regexp.MustCompile(`(?i)^\s*ROLLBACK(\s+TRANSACTION)?\s*;?\s*$`)
+)
 
 // acknowledges reports that query is the ROLLBACK with which the owner of a
 // lost transaction ends it. SQLite has nothing left to roll back. A sql.Tx ends
 // by its own methods only.
 func (c *conn) acknowledges(query string) bool {
-	return c.lost && !c.tx && c.broken == nil && rollback.MatchString(query)
+	if !c.lost || c.tx || c.broken != nil {
+		return false
+	}
+	// A full rollback has no quoted tokens. Comments separate keywords,
+	// so ROLL/**/BACK must still fail.
+	return rollback.MatchString(sqlComment.ReplaceAllString(query, " "))
 }
 
 // controls reports whether query could open or end a transaction and still
