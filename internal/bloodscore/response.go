@@ -17,7 +17,7 @@ import (
 const (
 	// Dense fill ladders can take more space in decimal than in a generation.
 	maxResponseBytes = 128 << 20
-	maxRowBytes      = 2048 // 96 decimal words including both ladders, plus LF
+	maxRowBytes      = 2048 // 97 decimal words including both ladders, plus LF
 )
 
 // os/exec writes chunks of stdout here. Retain only the current line
@@ -40,7 +40,7 @@ func newResponse(items []evaluate.PrefilterMeasurement, tiers []tier) *response 
 	return &response{
 		items: items, tiers: tiers, facts: facts, next: -1,
 		line:      make([]byte, 0, maxRowBytes),
-		remaining: min(maxResponseBytes, len("QFA1\n")+maxRowBytes*len(items)*len(tiers)),
+		remaining: min(maxResponseBytes, len("QFA2\n")+maxRowBytes*len(items)*len(tiers)),
 	}
 }
 
@@ -70,8 +70,8 @@ func (d *response) Write(p []byte) (int, error) {
 
 func (d *response) decodeLine() error {
 	if d.next == -1 {
-		if string(d.line) != "QFA1" {
-			return errors.New("missing QFA1 header")
+		if string(d.line) != "QFA2" {
+			return errors.New("missing QFA2 header")
 		}
 		d.next = 0
 		return nil
@@ -82,6 +82,10 @@ func (d *response) decodeLine() error {
 	}
 	item, t := d.items[j], d.tiers[i]
 	r := row{rest: string(d.line)}
+	// IDs can repeat with different limits, even when both quantities fit.
+	if got := r.integer(); r.err == nil && got != j {
+		return fmt.Errorf("unexpected measurement %d, want %d", got, j)
+	}
 	f, err := r.facts(item, t)
 	if err != nil {
 		return fmt.Errorf("item %d at %dm: %w", item.ID, t.minutes, err)
@@ -96,7 +100,7 @@ func (d *response) finish() ([][]evaluate.MarketFacts, error) {
 		return nil, d.err
 	}
 	if d.next == -1 {
-		return nil, errors.New("missing QFA1 header")
+		return nil, errors.New("missing QFA2 header")
 	}
 	if want := len(d.items) * len(d.tiers); d.next != want {
 		return nil, fmt.Errorf("received %d of %d complete rows", d.next, want)

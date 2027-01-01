@@ -280,7 +280,7 @@ func TestScorerRejectsIncompleteBloodBatchAndRecoversOnRestart(t *testing.T) {
 	w.WriteConfig(t, marketFixtureConfig())
 	fw := harness.NewFakeWiki(t, "testdata/wiki")
 	path := w.Path("flip-score")
-	if err := os.WriteFile(path, []byte("#!/bin/sh\ncat >/dev/null\necho QFA1\n"), 0755); err != nil {
+	if err := os.WriteFile(path, []byte("#!/bin/sh\ncat >/dev/null\necho QFA2\n"), 0755); err != nil {
 		t.Fatal(err)
 	}
 	broken := w.StartScorer(t, fw.BaseURL(), marketFixtureNow, map[string]string{"FLIP_BLOOD_SCORER": path})

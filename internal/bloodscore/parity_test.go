@@ -6,6 +6,7 @@ import (
 	"math"
 	"os"
 	"reflect"
+	"strings"
 	"testing"
 
 	"github.com/zachjustice/quality-flipping-algorithm/internal/config"
@@ -27,6 +28,52 @@ func compiledWorker(t *testing.T) *Worker {
 		t.Fatal(err)
 	}
 	return w
+}
+
+func TestBloodRepeatedItemResults(t *testing.T) {
+	w := compiledWorker(t)
+	cfg := config.Default()
+	in := testMarket()
+	in.Measurements = []evaluate.PrefilterMeasurement{in.Measurements[0], in.Measurements[5]}
+	in.Listed = in.Measurements
+	snaps, err := w.Score(t.Context(), in, &cfg, []int{30})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i, want := range []int{1, 19} {
+		if q := snaps[0].Evaluations()[i].Best; q == nil || q.Qty != want {
+			t.Fatalf("measurement %d: quote %+v, want quantity %d", i, q, want)
+		}
+	}
+	ms := int64(in.Now * 1000)
+	g := snapshot.Generation{Number: 1, StartedAtMs: ms, CompletedAtMs: ms + 1, Snapshots: snaps, Listed: in.Listed}
+	if err := snapshot.PublishGeneration(t.TempDir(), g); err != nil {
+		t.Fatal(err)
+	}
+
+	// Both rows are item 1001 at 30m. The first quantity fits both limits.
+	for name, rows := range map[string]string{
+		"duplicate": `"$first" "$first"`,
+		"swap":      `"$second" "$first"`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			path := script(t, `"$0.worker" "$@" | {
+  read -r header && read -r first && read -r second || exit 1
+  printf '%s\n' "$header" `+rows+`
+}`)
+			if err := os.Symlink(w.path, path+".worker"); err != nil {
+				t.Fatal(err)
+			}
+			broken, err := New(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			got, err := broken.Score(t.Context(), in, &cfg, []int{30})
+			if got != nil || err == nil || !strings.Contains(err.Error(), "unexpected measurement") {
+				t.Fatalf("expected measurement mismatch before publication, got %v, %v", got, err)
+			}
+		})
+	}
 }
 
 func TestBloodGenerationMatchesGo(t *testing.T) {

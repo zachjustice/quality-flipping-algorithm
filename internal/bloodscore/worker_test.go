@@ -44,7 +44,7 @@ func TestRequestRowBudget(t *testing.T) {
 func TestOversizedResponseIsAWorkerFailure(t *testing.T) {
 	// The scorer publishes worker failures, but keeps the previous
 	// generation when a request is too large to send.
-	w, err := New(script(t, "cat >/dev/null\necho QFA1\nprintf x"))
+	w, err := New(script(t, "cat >/dev/null\necho QFA2\nprintf x"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -60,7 +60,7 @@ func TestWorkerStaysOnItsReleaseAndReceivesNoHostEnvironment(t *testing.T) {
 	// the version header and two servable, empty snapshots.
 	release := script(t, `test -z "$FLIP_WEB_SECRET" || exit 5
 cat >/dev/null
-echo QFA1`)
+echo QFA2`)
 	active := filepath.Join(t.TempDir(), "active")
 	if err := os.Symlink(release, active); err != nil {
 		t.Fatal(err)
@@ -84,7 +84,7 @@ echo QFA1`)
 }
 
 func TestWorkerRejectsExitAfterResult(t *testing.T) {
-	w, err := New(script(t, "cat >/dev/null\necho QFA1\nexit 7"))
+	w, err := New(script(t, "cat >/dev/null\necho QFA2\nexit 7"))
 	if err != nil {
 		t.Fatal(err)
 	}
