@@ -3,10 +3,10 @@ package bloodscore
 import (
 	"bytes"
 	"context"
+	"errors"
 	"math"
 	"os"
 	"reflect"
-	"strings"
 	"testing"
 
 	"github.com/zachjustice/quality-flipping-algorithm/internal/config"
@@ -69,7 +69,7 @@ func TestBloodRepeatedItemResults(t *testing.T) {
 				t.Fatal(err)
 			}
 			got, err := broken.Score(t.Context(), in, &cfg, []int{30})
-			if got != nil || err == nil || !strings.Contains(err.Error(), "unexpected measurement") {
+			if got != nil || !errors.Is(err, errMeasurementOrder) {
 				t.Fatalf("expected measurement mismatch before publication, got %v, %v", got, err)
 			}
 		})

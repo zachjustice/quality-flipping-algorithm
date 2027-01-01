@@ -14,6 +14,8 @@ import (
 	"github.com/zachjustice/quality-flipping-algorithm/internal/taxes"
 )
 
+var errMeasurementOrder = errors.New("unexpected measurement")
+
 const (
 	// Dense fill ladders can take more space in decimal than in a generation.
 	maxResponseBytes = 128 << 20
@@ -84,7 +86,7 @@ func (d *response) decodeLine() error {
 	r := row{rest: string(d.line)}
 	// IDs can repeat with different limits, even when both quantities fit.
 	if got := r.integer(); r.err == nil && got != j {
-		return fmt.Errorf("unexpected measurement %d, want %d", got, j)
+		return fmt.Errorf("%w %d, want %d", errMeasurementOrder, got, j)
 	}
 	f, err := r.facts(item, t)
 	if err != nil {
