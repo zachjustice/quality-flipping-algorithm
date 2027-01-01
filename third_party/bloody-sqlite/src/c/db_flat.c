@@ -129,7 +129,8 @@ uint32_t bsq_version(uint8_t *out, size_t cap) {
 #define BSQ_SESSION BSQ_WRAPPER(1009)
 
 // Private DbFlat mode numbers. Only the disposable helpers can select PART.
-enum { BSQ_CREATE = 0, BSQ_LIVE_RO = 1, BSQ_PART = 2, BSQ_EXISTING_RW = 3, BSQ_IMMUTABLE = 4 };
+enum { BSQ_CREATE = 0, BSQ_LIVE_RO = 1, BSQ_PART = 2, BSQ_EXISTING_RW = 3, BSQ_IMMUTABLE = 4,
+       BSQ_RESUME_PART = 5 };
 
 static int read_only(uint32_t mode) {
   return mode == BSQ_LIVE_RO || mode == BSQ_IMMUTABLE;
@@ -576,6 +577,9 @@ static uint32_t verify_access(sqlite3 *db, ErrorOut err, uint32_t mode) {
 static uint64_t open_options(Request *r, const uint8_t *path, size_t pn, uint32_t mode, uint32_t wal,
                           uint32_t sync, uint32_t fk, uint32_t busy_ms, uint8_t *error, size_t cap) {
   ErrorOut err = {error, cap};
+  // Resume uses all the same part protections, but SQLite must enforce existence at open.
+  int create = mode == BSQ_CREATE || mode == BSQ_PART;
+  if (mode == BSQ_RESUME_PART) mode = BSQ_PART;
   if (!path || pn == 0 || pn > 4000 || memchr(path, 0, pn) || mode > BSQ_IMMUTABLE) {
     fail_code(err, BSQ_BAD_ARG, "bad path or mode");
     return 0;
@@ -596,7 +600,7 @@ static uint64_t open_options(Request *r, const uint8_t *path, size_t pn, uint32_
   char *p = open_db_path(path, pn, mode == BSQ_IMMUTABLE);
   if (!p) { fail_code(err, BSQ_NO_MEMORY, "out of memory"); return 0; }
   int flags = read_only(mode) ? SQLITE_OPEN_READONLY : SQLITE_OPEN_READWRITE;
-  if (mode == BSQ_CREATE || mode == BSQ_PART) flags |= SQLITE_OPEN_CREATE;
+  if (create) flags |= SQLITE_OPEN_CREATE;
   if (mode == BSQ_IMMUTABLE) flags |= SQLITE_OPEN_URI;
   if (mode == BSQ_PART) flags |= SQLITE_OPEN_NOFOLLOW;
   sqlite3 *db = NULL;
@@ -656,8 +660,9 @@ uint64_t bsq_open_request(uint64_t id, const uint8_t *path, size_t pn, uint32_t 
 }
 
 uint64_t bsq_open(const uint8_t *path, size_t pn, uint32_t mode, uint8_t *error, size_t cap) {
-  return bsq_open_options(path, pn, mode, mode == BSQ_CREATE, mode == BSQ_PART ? 0 : 2,
-                          mode != BSQ_PART, 5000, error, cap);
+  int part = mode == BSQ_PART || mode == BSQ_RESUME_PART;
+  return bsq_open_options(path, pn, mode, mode == BSQ_CREATE, part ? 0 : 2,
+                          !part, 5000, error, cap);
 }
 
 // An explicit transaction or savepoint. SQLite can end one by itself after

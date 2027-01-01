@@ -141,8 +141,9 @@ priv fn column_vec(s: u64, c: u32) -> Vec<u8> needs { DbFlat } fails { DbError }
 @derive(Copy)
 pub enum OpenMode { Create, ExistingReadWrite, LiveReadOnly, Immutable }
 
-// DbFlat reserves mode 2 for disposable parts, outside OpenOptions.
+// DbFlat reserves both part modes for disposable files, outside OpenOptions.
 priv const PART_MODE: u32 = 2
+priv const RESUME_PART_MODE: u32 = 5
 
 priv fn mode_code(mode: OpenMode) -> u32 {
     match mode {
@@ -257,7 +258,7 @@ pub fn Db.handle_of(db: Db) -> u64 { db.handle }
 /// (no journal, as `open_new`). `finish` ends it as it does a new file; `close_keep` closes it and keeps the part.
 pub fn Db.reopen_new(path: str) -> Db needs { DbFlat } fails { DbError } {
     let part = part_path(path)?
-    Db { handle: open_at(part, PART_MODE)?, path: path.clone(), part }
+    Db { handle: open_at(part, RESUME_PART_MODE)?, path: path.clone(), part }
 }
 
 // A part has no journal, so a write cut off here can leave it damaged. An

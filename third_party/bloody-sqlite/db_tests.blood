@@ -118,6 +118,51 @@ test "a new file is written beside its name and renamed when finished" {
     }
 }
 
+test "reopen_new refuses a missing part and leaves the published row intact" {
+    provide { DbFlat, std.sys.Host } {
+        let t = std.test.TempDir.with_prefix("db")?
+        defer std.test.TempDir.close(move t)?
+        let final = "${std.test.TempDir.path(t)}/out.db"
+        let db = Db.open_new(final)?
+        let out = try {
+            db.exec("CREATE TABLE n(a TEXT); INSERT INTO n VALUES ('published')")?
+            "ok"
+        } catch { DbError { code, text } => "$code|$text" }
+        assert out == "ok"
+        db.finish()?
+        let refused = try { Db.reopen_new(final)?.close_keep()?; false } catch { DbError { .. } => true }
+        assert refused
+        assert present("$final.part") == "no"
+        let r = Db.open_read(final)?
+        defer r.close()?
+        assert first_text(r, "SELECT a FROM n")? == "published"
+    }
+}
+
+test "reopen_new preserves saved rows and publishes further edits" {
+    provide { DbFlat, std.sys.Host } {
+        let t = std.test.TempDir.with_prefix("db")?
+        defer std.test.TempDir.close(move t)?
+        let final = "${std.test.TempDir.path(t)}/out.db"
+        let db = Db.open_new(final)?
+        let saved = try {
+            db.exec("CREATE TABLE n(a TEXT); INSERT INTO n VALUES ('saved')")?
+            "ok"
+        } catch { DbError { code, text } => "$code|$text" }
+        db.close_keep()?
+        assert saved == "ok"
+        let resumed = Db.reopen_new(final)?
+        let edit = try { resumed.exec("INSERT INTO n VALUES ('added')")?; "ok" } catch {
+            DbError { code, text } => "$code|$text"
+        }
+        assert edit == "ok"
+        resumed.finish()?
+        let r = Db.open_read(final)?
+        defer r.close()?
+        assert first_text(r, "SELECT group_concat(a ORDER BY rowid) FROM n")? == "saved,added"
+    }
+}
+
 test "closing a new file that was not finished removes it" {
     provide { DbFlat, std.sys.Host } {
         let t = std.test.TempDir.with_prefix("db")?
