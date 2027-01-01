@@ -231,8 +231,15 @@ func text(info *types.Info, e ast.Expr) (sql string, whole bool) {
 	return "", false
 }
 
+// SQLite accepts all non-ASCII bytes in identifiers and allows $ after the
+// first character. Consume the whole identifier before looking for another bind.
+const idChar = `[A-Za-z0-9_$\x80-\x{10ffff}]`
+const identifier = `[A-Za-z_\x80-\x{10ffff}]` + idChar + `*`
+const bindPrefixes = ":@$#"
+const placeholder = "[" + bindPrefixes + "]" + idChar + `+`
+
 // Match quoted text, comments and parameters before individual non-space characters.
-var lexeme = regexp.MustCompile("(?s)'[^']*'|\"[^\"]*\"|`[^`]*`|\\[[^]]*\\]|--[^\n]*|/\\*.*?\\*/|\\?[0-9]*|[:@$][A-Za-z0-9_]+|\\S")
+var lexeme = regexp.MustCompile("(?s)'[^']*'|\"[^\"]*\"|`[^`]*`|\\[[^]]*\\]|--[^\n]*|/\\*.*?\\*/|\\?[0-9]*|" + placeholder + "|" + identifier + "|\\S")
 
 // parameters returns SQLite's highest parameter number, the statement count,
 // and whether any parameter is named.
@@ -257,7 +264,7 @@ func parameters(query string) (highest, statements int, named bool) {
 		case found[0] == '?':
 			n, _ := strconv.Atoi(found[1:])
 			highest = max(highest, n)
-		case len(found) > 1 && strings.ContainsRune(":@$", rune(found[0])):
+		case len(found) > 1 && strings.ContainsRune(bindPrefixes, rune(found[0])):
 			if !names[found] {
 				names[found] = true
 				highest++
