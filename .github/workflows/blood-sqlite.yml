@@ -1,7 +1,8 @@
 name: Blood SQLite candidate
 
-# Tests the Blood SQLite driver against the Go one (docs/blood-sqlite-release.md)
-# and packs a release of each. Dispatch it on main for a Go release to roll back to.
+# Tests the Blood SQLite library, driver and release (docs/blood-sqlite-release.md).
+# Dispatch it on main for a Go release to roll back to, and on a branch that changes
+# the driver to compare it with the Go one.
 # No secrets, and deploy.yml does not wait for it: PR CI runs e2e on the build that
 # release.yml ships.
 on:
@@ -31,25 +32,19 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  # P1 packs both releases. The other checks run the reference and the candidate
-  # against each other. F1 needs Docker on a Mac. G2, A3 and V4 end in a
-  # benchmark, which a shared runner cannot decide. P2 runs all of e2e twice, which
-  # PR CI has to split over eight runners.
+  # Related checks share a runner and its Go cache. V1 and END only compare
+  # the two drivers, so only a dispatched run has them. F1 needs Docker on a Mac.
+  # G2, A3 and V4 end in a benchmark, which a shared runner cannot decide. P2 runs
+  # all of e2e twice, which PR CI has to split over eight runners.
   check:
     if: github.event.pull_request.draft != true
     strategy:
       fail-fast: false
       matrix:
-        # The production system. Keep it equal to release.yml's build job.
-        os: [ubuntu-24.04]
-        check: [fallback, P1, A1, A2, A4, S2, F2, F3, F4, F5, F6, F7, F8, G1, V1, V2, V3, END]
-        include:
-          - { os: macos-15, check: A1 }
-          - { os: macos-15, check: G1 }
-          - { os: macos-15, check: V1 }
-          - { os: macos-15, check: END }
-    name: ${{ matrix.check }} (${{ matrix.os }})
-    runs-on: ${{ matrix.os }}
+        suite: ${{ fromJSON(github.event_name == 'workflow_dispatch' && '["library","driver","recovery","packaging","fallback","comparison"]' || '["library","driver","recovery","packaging","fallback"]') }}
+    name: blood-sqlite (${{ matrix.suite }})
+    # The production system. Keep it equal to release.yml's build job.
+    runs-on: ubuntu-24.04
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
@@ -65,7 +60,7 @@ jobs:
             e2e/go.sum
 
       - name: Set up Node
-        if: matrix.check == 'P1' || matrix.check == 'fallback'
+        if: matrix.suite == 'packaging' || matrix.suite == 'fallback'
         uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
         with:
           node-version: '22'
@@ -74,11 +69,7 @@ jobs:
       - name: Fetch the Blood release and the Go modules
         shell: bash
         run: |
-          case "$RUNNER_OS" in
-            Linux) asset=blood-0.0.25-linux-x86_64.tar.gz ;;
-            macOS) asset=blood-0.0.25-macos-arm64.tar.gz ;;
-            *) exit 1 ;;
-          esac
+          asset=blood-0.0.25-linux-x86_64.tar.gz
           mkdir -p .scratch/blood-sqlite
           curl --fail --silent --show-error --location --retry 3 --output ".scratch/blood-sqlite/$asset" \
             "https://github.com/anomalyco/blood/releases/download/v0.0.25/$asset"
@@ -86,19 +77,45 @@ jobs:
           (cd e2e && go mod download)
 
       - name: Install the emulator for the baseline CPU
-        if: matrix.check == 'P1'
+        if: matrix.suite == 'packaging'
         run: sudo apt-get update -qq && sudo apt-get install -y --no-install-recommends qemu-user-static
 
-      - name: Run the check
+      # Every statement of flip suits Blood. END has this audit too.
+      - name: Audit the SQL
+        if: matrix.suite == 'driver'
+        run: CGO_ENABLED=0 go test -count=1 -v ./tools/blood-sqlite/checks/end
+
+      # One failure does not hide the result of the checks after it.
+      - name: Run the checks
+        if: "!cancelled()"
         shell: bash
         env:
-          CHECK: ${{ matrix.check }}
-          # END has no releases to audit here. It still runs both suites.
-          ARGUMENT: ${{ matrix.check == 'END' && '--host' || '' }}
-        run: bash -euo pipefail "tools/blood-sqlite/checks/$CHECK.sh" ${ARGUMENT:+"$ARGUMENT"}
+          SUITE: ${{ matrix.suite }}
+        run: |
+          case "$SUITE" in
+            library) checks=(S2 F2 F3 F4 F5 F6 F7 F8 G1) ;;
+            driver) checks=(A1 A2) ;;
+            recovery) checks=(A4 V2 V3) ;;
+            packaging) checks=(P1) ;;
+            fallback) checks=(fallback) ;;
+            comparison) checks=(V1 END) ;;
+            *) exit 1 ;;
+          esac
+          status=0
+          for check in "${checks[@]}"; do
+            arguments=()
+            # END has no releases to audit here. It still runs both suites.
+            if [[ $check == END ]]; then arguments=(--host); fi
+            echo "::group::$check"
+            result=0
+            bash -euo pipefail "tools/blood-sqlite/checks/$check.sh" "${arguments[@]}" || result=$?
+            echo '::endgroup::'
+            if ((result)); then echo "::error::$check failed"; status=1; fi
+          done
+          exit "$status"
 
       - name: Keep the Go rollback release
-        if: matrix.check == 'fallback'
+        if: matrix.suite == 'fallback'
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: go-sqlite-rollback
@@ -107,7 +124,7 @@ jobs:
           retention-days: 7
 
       - name: Keep the releases
-        if: matrix.check == 'P1'
+        if: matrix.suite == 'packaging'
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: blood-sqlite-releases
