@@ -75,7 +75,11 @@ else
   git -C "$root" archive "$rev" | tar -x -C "$build/src"
 fi
 rm -rf "$build/src/e2e"
-checkout e2e cmd/flip/pprof.go
+checkout e2e cmd/flip/pprof.go deploy/build-flip.sh tools/blood-sqlite/{build,platform}.sh
+[[ -d $build/src/third_party/bloody-sqlite ]] || {
+  echo "run.sh: $rev predates Blood SQLite support" >&2
+  exit 2
+}
 {
   echo "flip: $rev ($sha)"
   echo "harness: $(git -C "$root" rev-parse --short HEAD)$(git -C "$root" diff --quiet HEAD -- e2e || echo ' with uncommitted e2e changes')"
@@ -97,7 +101,6 @@ fi
 echo "building $sha for Linux"
 arch=$(docker version -f '{{.Server.Arch}}')
 cd "$build/src"
-GOOS=linux GOARCH=$arch CGO_ENABLED=0 go build -tags pprof -o bin/flip ./cmd/flip
 (cd e2e && GOOS=linux GOARCH=$arch CGO_ENABLED=0 go build -o ../linuxbin/load ./tools/load)
 (cd web && npm ci --silent && npm run build --silent > /dev/null && rm -rf node_modules)
 # tools/qa resolves <bin>/../web/dist, so the wrapper sits beside bin/. It

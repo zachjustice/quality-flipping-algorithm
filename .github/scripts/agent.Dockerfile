@@ -3,6 +3,10 @@ FROM eclipse-temurin:11-jdk-jammy@sha256:729bc043eee2726a4e7fb2e14e31eabc153d8fe
 FROM golang:1.26.12-bookworm@sha256:3b99e9aac875be108f84977411858dff8155b1ee26f154a4c025139f7b3353ff
 # Account administration records the operator via os/user.Current in e2e.
 RUN groupadd -g 10001 worker && useradd -u 10001 -g 10001 -M -d /tmp/home -s /usr/sbin/nologin worker
+COPY blood-sqlite-platform.sh /opt/blood/platform.sh
+RUN apt-get update && apt-get install -y --no-install-recommends clang-16 && \
+  rm -rf /var/lib/apt/lists/* && ln -s /usr/bin/clang-16 /usr/local/bin/clang
+RUN bash -euc 'root=/opt; source /opt/blood/platform.sh; fetch_blood "/opt/blood/$asset"; chmod 0644 "/opt/blood/$asset"'
 COPY go.mod go.sum /opt/deps/
 COPY e2e/ /opt/deps/e2e/
 COPY web/ /opt/deps/web/

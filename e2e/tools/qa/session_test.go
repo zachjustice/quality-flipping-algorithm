@@ -37,7 +37,7 @@ import (
 // It needs a flip binary with web/dist beside it: FLIP_BIN, else it builds
 // bin/flip (see e2e/README.md).
 func TestSessionServesAVerifiableRegistrationEnvironment(t *testing.T) {
-	session, err := startSession(options{Log: io.Discard})
+	session, err := startSession(withTestFlip(t, options{Log: io.Discard}))
 	if err != nil {
 		t.Fatalf("startSession: %v", err)
 	}
@@ -151,7 +151,7 @@ func TestSessionServesAVerifiableRegistrationEnvironment(t *testing.T) {
 func TestSessionRunsTheScorerBesideFlipWeb(t *testing.T) {
 	inherited := t.TempDir()
 	t.Setenv("FLIP_GENERATION_DIR", inherited)
-	session, err := startSession(options{Log: io.Discard})
+	session, err := startSession(withTestFlip(t, options{Log: io.Discard}))
 	if err != nil {
 		t.Fatalf("startSession: %v", err)
 	}
@@ -185,7 +185,7 @@ func TestSessionRunsTheScorerBesideFlipWeb(t *testing.T) {
 // TestSessionKeepsTheWorkdirWhenAsked covers the one reason to keep a QA
 // run's journal: inspecting it with sqlite3 after the fact.
 func TestSessionKeepsTheWorkdirWhenAsked(t *testing.T) {
-	session, err := startSession(options{Log: io.Discard, KeepDir: true})
+	session, err := startSession(withTestFlip(t, options{Log: io.Discard, KeepDir: true}))
 	if err != nil {
 		t.Fatalf("startSession: %v", err)
 	}
@@ -215,7 +215,7 @@ func TestSessionIgnoresAnInheritedRemovedLocalUserAndFrozenClock(t *testing.T) {
 
 	// Starting at all is most of the proof: the binary refuses a set
 	// FLIP_WEB_LOCAL_USER_ID, so the session could not come up with it set.
-	session, err := startSession(options{Log: io.Discard})
+	session, err := startSession(withTestFlip(t, options{Log: io.Discard}))
 	if err != nil {
 		t.Fatalf("startSession with an inherited removed variable: %v", err)
 	}
@@ -282,8 +282,9 @@ func TestSessionReportsWhyTheServerDidNotStart(t *testing.T) {
 		}
 	}()
 
+	opts := withTestFlip(t, options{Addr: squatter.Addr().String(), Log: io.Discard})
 	start := time.Now()
-	session, err := startSession(options{Addr: squatter.Addr().String(), Log: io.Discard})
+	session, err := startSession(opts)
 	if err == nil {
 		session.close()
 		t.Fatal("startSession succeeded against an address already in use")
@@ -314,7 +315,7 @@ func TestSessionRefusesAWorkdirThatAlreadyHoldsAJournal(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	session, err := startSession(options{Dir: dir, Log: io.Discard})
+	session, err := startSession(withTestFlip(t, options{Dir: dir, Log: io.Discard}))
 	if err == nil {
 		session.close()
 		t.Fatal("startSession opened a workdir that already held a journal")
@@ -336,17 +337,16 @@ func TestSessionHonorsFlipBin(t *testing.T) {
 		t.Fatal(err)
 	}
 	// Away from <root>/bin/flip, which a launcher that ignores FLIP_BIN would
-	// use. The other packages' tests are also running that one meanwhile, and CI
-	// builds it with another SQLite driver than this does.
+	// use. The other packages' tests can use that binary at the same time.
 	if _, err := ensureWebDist(root, filepath.Join(root, "bin", "flip"), false, io.Discard); err != nil {
 		t.Fatal(err)
 	}
 	dir := t.TempDir()
 	bin := filepath.Join(dir, "bin", "flip")
-	build := exec.Command("go", "build", "-o", bin, "./cmd/flip")
+	build := exec.Command(filepath.Join(root, "deploy", "build-flip.sh"), dir)
 	build.Dir = root
 	if output, err := build.CombinedOutput(); err != nil {
-		t.Fatalf("go build: %v\n%s", err, output)
+		t.Fatalf("deploy/build-flip.sh: %v\n%s", err, output)
 	}
 	if err := os.Symlink(filepath.Join(root, "web"), filepath.Join(dir, "web")); err != nil {
 		t.Fatal(err)
@@ -441,7 +441,7 @@ func readAll(t *testing.T, resp *http.Response) string {
 
 // Asking for port 0 yields a working deployment on a real, distinct port.
 func TestSessionPortZeroPicksAFreePort(t *testing.T) {
-	session, err := startSession(options{Addr: "127.0.0.1:0", Log: io.Discard})
+	session, err := startSession(withTestFlip(t, options{Addr: "127.0.0.1:0", Log: io.Discard}))
 	if err != nil {
 		t.Fatalf("startSession: %v", err)
 	}
@@ -468,7 +468,7 @@ func TestSessionPortZeroRecoversWhenAnotherProcessClaimsItsPort(t *testing.T) {
 		return freePortOn(host)
 	}
 
-	session, err := startSessionWithPort(options{Addr: "127.0.0.1:0", Log: io.Discard}, choosePort)
+	session, err := startSessionWithPort(withTestFlip(t, options{Addr: "127.0.0.1:0", Log: io.Discard}), choosePort)
 	if squatter != nil {
 		t.Cleanup(func() { _ = squatter.Close() })
 	}

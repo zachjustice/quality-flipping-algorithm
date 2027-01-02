@@ -29,6 +29,7 @@ function epic(t, tickets) {
   }
   cpSync(join(scripts, "fixtures/afk-epic-worker.mjs"), join(scripts, "agent-worker.mjs"));
   for (const name of ["go.mod", "go.sum", "web/package.json", "web/package-lock.json", "e2e/go.mod", "e2e/go.sum",
+    "tools/blood-sqlite/platform.sh",
     "runelite-plugin/build.gradle", "runelite-plugin/settings.gradle", "runelite-plugin/gradlew",
     "runelite-plugin/gradle.lockfile", "runelite-plugin/gradle/verification-metadata.xml",
     "runelite-plugin/gradle/wrapper/gradle-wrapper.jar", "runelite-plugin/gradle/wrapper/gradle-wrapper.properties"]) {

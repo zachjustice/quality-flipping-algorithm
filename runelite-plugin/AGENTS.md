@@ -73,7 +73,7 @@ Keep it off for CI and pin updates.
    export GRADLE_USER_HOME="$(mktemp -d)"
    ./gradlew clean build
    bash verify-inputs.test.sh
-   (cd .. && go build -o bin/flip ./cmd/flip && cd e2e &&
+   (cd .. && deploy/build-flip.sh . && cd e2e &&
      FLIP_BIN="$PWD/../bin/flip" go test -count=1 -run '^TestCompiledWebPluginSessionTransport$' .)
    ```
 

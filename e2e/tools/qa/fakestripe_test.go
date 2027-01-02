@@ -32,7 +32,7 @@ func TestSessionWaitsForDelayedFakeStripe(t *testing.T) {
 	}
 
 	log := &hermetic.LockedBuffer{}
-	s, err := startSession(options{Addr: "127.0.0.1:0", FakeStripeBin: wrapper, Log: log})
+	s, err := startSession(withTestFlip(t, options{Addr: "127.0.0.1:0", FakeStripeBin: wrapper, Log: log}))
 	if err != nil {
 		t.Fatalf("startSession: %v", err)
 	}
@@ -56,7 +56,7 @@ func TestSessionReportsFakeStripeExit(t *testing.T) {
 	if err := os.WriteFile(bin, []byte("#!/bin/sh\nprintf 'fake Stripe startup rejected\\n' >&2\nexit 7\n"), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	s, err := startSession(options{Addr: "127.0.0.1:0", FakeStripeBin: bin, Log: io.Discard})
+	s, err := startSession(withTestFlip(t, options{Addr: "127.0.0.1:0", FakeStripeBin: bin, Log: io.Discard}))
 	if s != nil {
 		s.close()
 		t.Fatal("session started despite fake Stripe exiting")
@@ -104,7 +104,7 @@ func main() {
 	// Use an ordinary writer to exercise the launcher's synchronization.
 	// Read it only after all the child output has been drained.
 	var log bytes.Buffer
-	s, err := startSession(options{Addr: "127.0.0.1:0", FakeStripeBin: bin, Log: &log})
+	s, err := startSession(withTestFlip(t, options{Addr: "127.0.0.1:0", FakeStripeBin: bin, Log: &log}))
 	if err != nil {
 		t.Fatalf("startSession: %v", err)
 	}

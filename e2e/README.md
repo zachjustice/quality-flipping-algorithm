@@ -14,12 +14,11 @@ export FLIP_BIN=$PWD/../bin/flip FLIP_CADDY_BIN=$(../deploy/validate-caddy.sh --
 go test -parallel 4 ./... -count=1
 ```
 
-- `FLIP_BIN` must be an absolute path to one binary with `../web/dist` beside
-  it. The browser journeys and `tools/qa` refuse anything else. The suite
-  tests that binary, not your working tree, so rebuild it
-  (`go build -o bin/flip ./cmd/flip` from the root) after every Go change.
-  That has the Go SQLite driver. CI tests the build production runs, which
-  `deploy/build-flip.sh .` makes.
+- Set `FLIP_BIN` to one absolute binary path with sibling `web/dist` and
+  `lib/` directories. After Go changes, rebuild from the repository root
+  with `deploy/build-flip.sh .`. This is the Blood SQLite build used in CI
+  and production. With `FLIP_BIN` unset the harness builds it into a temporary
+  deployment and `tools/qa` builds it into the checkout.
 - To run the production market scorer, build it with
   `deploy/build-scorer.sh bin/flip-score` from the repo root and export
   `FLIP_BLOOD_SCORER=$PWD/../bin/flip-score` from `e2e/`. The CI CLI suite
@@ -192,7 +191,7 @@ changes. Timings and results compare only within one version.
 
 ```sh
 cd e2e
-go run ./tools/comparebench -out ~/flip-bench/base   # builds this checkout with -tags pprof; 3 cold, 3 warm, 1 profile run
+go run ./tools/comparebench -out ~/flip-bench/base   # Blood SQLite with pprof; 3 cold, 3 warm, 1 profile run
 ```
 
 - **Cold** runs each start from a fresh copy of the workload: a market.db flip
@@ -215,9 +214,9 @@ go run ./tools/comparebench -out ~/flip-bench/base   # builds this checkout with
 Find the dominant work from the profiles the run prints:
 
 ```sh
-go tool pprof -top -cum ~/flip-bench/base/flip ~/flip-bench/base/profile/cpu.pprof
-go tool pprof -top -sample_index=alloc_space ~/flip-bench/base/flip ~/flip-bench/base/profile/heap.pprof
-go tool pprof -http=: ~/flip-bench/base/flip ~/flip-bench/base/profile/cpu.pprof   # flame graph
+go tool pprof -top -cum ~/flip-bench/base/bin/flip ~/flip-bench/base/profile/cpu.pprof
+go tool pprof -top -sample_index=alloc_space ~/flip-bench/base/bin/flip ~/flip-bench/base/profile/heap.pprof
+go tool pprof -http=: ~/flip-bench/base/bin/flip ~/flip-bench/base/profile/cpu.pprof   # flame graph
 ```
 
 To compare revisions, measure both on the same machine in one session, then
@@ -233,8 +232,8 @@ go run ./tools/comparebench -out ~/flip-bench/change
 go run ./tools/comparebench diff ~/flip-bench/main ~/flip-bench/change
 ```
 
-`-repo` builds another checkout with this checkout's profiling hook overlaid
-(`go build -overlay`), so both builds are measured the same way. Go does not
+`-repo` builds another Blood SQLite checkout with this checkout's profiling
+hook overlaid, so both builds are measured the same way. Go does not
 stamp a worktree build with its VCS revision, so the record also keeps the
 checkout's `git` HEAD and whether it was dirty. `diff` prints both builds and
 code versions, then compares `comparison.json`, the pinned manifest and every
@@ -451,7 +450,8 @@ It takes seconds and needs no Docker. Use it to find and check a fix, then
 confirm the budget in the container:
 
 ```sh
-go test -run '^$' -bench PluginRequests -count 6 ./internal/tradelog/web > new.txt
+tools/blood-sqlite/setup.sh
+tools/blood-sqlite/go.sh test -run '^$' -bench PluginRequests -count 6 ./internal/tradelog/web > new.txt
 go run golang.org/x/perf/cmd/benchstat@latest old.txt new.txt
 ```
 

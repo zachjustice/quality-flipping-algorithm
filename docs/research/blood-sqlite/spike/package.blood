@@ -1,5 +1,0 @@
-Package {
-    name: "spike"
-    deps: [Dep { name: "bloody_sqlite", source: .Path { path: "../driver" }, allow_ffi: true }]
-    ffi: Ffi { symbols: ["qfa_*"] }
-}

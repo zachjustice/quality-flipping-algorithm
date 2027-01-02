@@ -39,9 +39,15 @@ Use `flip --help` and `flip <command> --help` to discover internal commands.
 Personal tools require `--user`; add `--character` when the Account has several
 Characters. The web server uses environment configuration.
 
+Local builds and tests use the Blood SQLite library that ships in production.
+Use macOS arm64, Linux arm64 or Linux amd64 with Go and Clang 16 or later
+(Xcode Command Line Tools on macOS). The build and setup scripts fetch and
+verify the pinned Blood compiler. Set `BLOOD_ARCHIVE` to use an offline copy.
+Keep `bin/flip` beside its sibling `lib/` when moving a build.
+
 ```sh
 # Build the server and internal tools.
-go build -o bin/flip ./cmd/flip
+deploy/build-flip.sh .
 
 # List the accounts on this journal, to get the id every personal command
 # needs. `journal.db` is shared and every personal row has an owner, so any
@@ -71,8 +77,9 @@ bin/flip data-summary --market-db research/market.db --journal-db research/journ
 
 # Investigate one collected item, or find strong items the shortlist missed.
 # Both read one account's shortlist history, so both need that account.
-go run ./cmd/profile -user "$USER_ID" "Nature rune"
-go run ./cmd/misses -user "$USER_ID"
+tools/blood-sqlite/setup.sh
+tools/blood-sqlite/go.sh run ./cmd/profile -user "$USER_ID" "Nature rune"
+tools/blood-sqlite/go.sh run ./cmd/misses -user "$USER_ID"
 
 # Build, develop, lint, or preview the web frontend. `flip web` serves the
 # built data-free login/account/trading shells under their explicit route
@@ -87,10 +94,8 @@ go run ./cmd/misses -user "$USER_ID"
 # Local HTTPS + RuneLite JVM trust setup: docs/local-https-runelite.md
 
 # Verify Go changes.
-go test ./internal/...
-go test ./...                    # full root-module suite, including cmd tests
-go vet ./...
-(cd e2e && go test ./...)
+tools/blood-sqlite/go.sh test ./internal/... ./cmd/...
+tools/blood-sqlite/go.sh vet ./...
 (cd e2e && FLIP_BIN=$PWD/../bin/flip go test ./...)
 
 # Regenerate the checked-in web API specification after API annotation changes.
@@ -99,6 +104,11 @@ go generate ./cmd/flip
 # Refresh e2e market fixtures from the live Wiki API; rewrites test data.
 (cd e2e && go run ./tools/capture)
 ```
+
+On a fresh checkout, run `tools/blood-sqlite/setup.sh` before the Go wrapper.
+Refresh the library with the same command after editing
+`third_party/bloody-sqlite/` or changing the Blood compiler pin. Clove prepares
+it when warming or setting up clones.
 
 ### Resuming a backtest comparison
 

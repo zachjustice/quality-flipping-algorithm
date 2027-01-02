@@ -23,16 +23,17 @@ outcome **per finding**.
   the intended reason against the original defect or a temporarily introduced
   fault, then passes against correct code.
 - Run this repo's verification for whatever you touched, per `CONTRIBUTING.md`
-  and `.github/workflows/pr-ci.yml`: at minimum `gofmt -l .`, `go vet ./...`,
-  `go build -o bin/flip ./cmd/flip`, `go test ./internal/... ./cmd/...`, and (if
+  and `.github/workflows/pr-ci.yml`: at minimum `gofmt -l .`, `tools/blood-sqlite/setup.sh`,
+  `tools/blood-sqlite/go.sh vet ./...`,
+  `deploy/build-flip.sh .`, `tools/blood-sqlite/go.sh test ./internal/... ./cmd/...`, and (if
   the change could plausibly affect it) the e2e suite in `e2e/`. For e2e, build
   the frontend with `cd web && agent-web-install && npm run build` (use
   `npm ci --offline` in place of the helper when unavailable), then run
   `cd e2e && FLIP_BIN="$PWD/../bin/flip" go test ./...` from the repository root.
   Without offline browsers or Java, use `go test -skip '^Test(ProductionBrowserJourneysUseQAHTTPSDeployment|CompiledWebPluginSessionTransport|RuneLiteOkHttpKeyExchange)$' ./...`
   with the same binary. PR CI runs the applicable browser and Java suites.
-  The absolute `FLIP_BIN` is required for page-shell tests: an unset variable
-  builds a temporary binary away from `web/dist`. If a finding is in `web/`,
+  The absolute `FLIP_BIN` points the e2e suite at the packaged build.
+  If a finding is in `web/`,
   run `npm run lint` and `npm run build` there.
 - Main is always gofmt-clean, so any file `gofmt -l .` lists is this PR's:
   run `gofmt -w` on it rather than failing the round.

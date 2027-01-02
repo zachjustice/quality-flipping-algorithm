@@ -176,7 +176,7 @@ isolated copy with the same evidence before promotion.
 
 Do steps 1–3 on the trusted machine that holds the backup identity, never on
 the host, from a checkout of this repository built with
-`go build -o bin/flip ./cmd/flip` at the release that will serve the restored
+`deploy/build-flip.sh .` at the release that will serve the restored
 journal. Restore tools upgrade the copy to their own schema; verify that it
 matches the target release before promotion. If that release cannot read the
 backup or receipts format, use a compatible repair at its schema or a forward

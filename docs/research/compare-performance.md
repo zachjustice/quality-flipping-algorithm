@@ -93,10 +93,11 @@ The installed binary and checkout remain unchanged.
 ```sh
 export GOMEMLIMIT=5GiB GOMAXPROCS=4
 d=$(mktemp -d)
-go build -o "$d/serial" ./cmd/flip
+tools/blood-sqlite/setup.sh
+tools/blood-sqlite/go.sh build -o "$d/serial" ./cmd/flip
 patch -o "$d/compare.go" internal/backtest/compare.go < docs/research/compare-two-workers.patch
 printf '{"Replace":{"%s/internal/backtest/compare.go":"%s/compare.go"}}\n' "$PWD" "$d" > "$d/overlay.json"
-go build -overlay "$d/overlay.json" -o "$d/two" ./cmd/flip
+tools/blood-sqlite/go.sh build -overlay "$d/overlay.json" -o "$d/two" ./cmd/flip
 cd e2e
 for mode in serial two; do
   go run ./tools/comparebench -bin "$d/$mode" -out "$d/$mode-results" -cold 5 -warm 0 -profile=false
