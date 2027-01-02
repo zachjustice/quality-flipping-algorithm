@@ -119,7 +119,7 @@ The artifact comes to the identity, never the identity to the host.
 
 A new installation checks its first published backup this way before relying
 on the timer. Download it with the read credential (section 5) and check it
-from a checkout built with `go build -o bin/flip ./cmd/flip`. A first backup
+from a checkout built with `deploy/build-flip.sh .`. A first backup
 carries no Deletion receipts, so the check asks Stripe nothing and needs none
 of the host's settings:
 

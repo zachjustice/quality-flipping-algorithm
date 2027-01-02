@@ -12,6 +12,10 @@ with the plugin build, Hub and dependency checks. Rerun after integration
 changes. Include [Caddy-enabled e2e](e2e/README.md#running) for transport,
 contract or harness changes and Go race tests for Go changes.
 
+From the repository root, build with `deploy/build-flip.sh .`. Prepare the
+test library with `tools/blood-sqlite/setup.sh`, then run
+`tools/blood-sqlite/go.sh test -race -timeout 15m ./internal/... ./cmd/...`.
+
 For market scoring changes, run `deploy/build-scorer.sh bin/flip-score`
 to test the Blood worker and compare complete generations against Go.
 Use [the production scoring path](docs/deployment.md#scheduler-cycle) for
@@ -19,7 +23,7 @@ the compiled-server tests. The benchmark below compares all default tiers
 on identical synthetic histories and includes startup and data transfer.
 
 ```sh
-FLIP_BLOOD_SCORER="$PWD/bin/flip-score" go test ./cmd/flip -run '^$' -bench '^BenchmarkMarketScoring$' -cpu=1 -benchtime=1x -count=3
+FLIP_BLOOD_SCORER="$PWD/bin/flip-score" tools/blood-sqlite/go.sh test ./cmd/flip -run '^$' -bench '^BenchmarkMarketScoring$' -cpu=1 -benchtime=1x -count=3
 ```
 
 Draft PRs skip tests and fail the aggregate check. Ready PRs run affected

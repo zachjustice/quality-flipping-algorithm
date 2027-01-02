@@ -12,7 +12,8 @@ item. Read-only.
 ## Quick start
 
 ```sh
-go run ./cmd/profile --user "$USER_ID" --days 7 "Snakeskin bandana"
+tools/blood-sqlite/setup.sh
+tools/blood-sqlite/go.sh run ./cmd/profile --user "$USER_ID" --days 7 "Snakeskin bandana"
 ```
 
 Accepts an item name or id. Needs `data/market.db` from `bin/flip collect` and

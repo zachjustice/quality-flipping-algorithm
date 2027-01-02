@@ -23,9 +23,10 @@ operations (ADR 0019).
 Personal CLI commands need `--user`; `flip web` is configured by environment only.
 
 ```sh
-go build -o bin/flip ./cmd/flip   # `go build ./...` at the root overwrites the `flip` directory
-go vet ./...
-go test ./internal/...
+deploy/build-flip.sh .
+tools/blood-sqlite/setup.sh
+tools/blood-sqlite/go.sh vet ./...
+tools/blood-sqlite/go.sh test ./internal/... ./cmd/...
 cd e2e && FLIP_BIN=$PWD/../bin/flip FLIP_CADDY_BIN=$(../deploy/validate-caddy.sh --bin) go test ./...
 ```
 
@@ -40,7 +41,7 @@ cd e2e && FLIP_BIN=$PWD/../bin/flip FLIP_CADDY_BIN=$(../deploy/validate-caddy.sh
   `market.db` is an ownerless cache. Timestamps are `_ms` columns.
   `consumers_test.go` enforces both.
 - **Schema change:** bump `journal.SchemaVersion`, add an upgrade step, run
-  `go test ./internal/journal -run TestSchemaGolden -update`, keep the previous
+  `tools/blood-sqlite/go.sh test ./internal/journal -run TestSchemaGolden -update`, keep the previous
   golden (ADR 0011).
 - **Recommendation ids are opaque**, never times.
 - **Operator config** is fixed at `config.OperatorKeys`; `RemovedKeys` fail

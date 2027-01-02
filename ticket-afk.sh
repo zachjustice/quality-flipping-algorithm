@@ -959,8 +959,8 @@ Implement GitHub issue #$num in $REPO using the approved issue context below.
 Implement ONLY this ticket. Its acceptance criteria are the definition of done,
 including any that ask for new e2e coverage. Use TDD at pre-agreed seams. Run
 typechecking and individual test files as you go, and the full suite once at the
-end: \`go vet ./...\`, \`go build -o bin/flip ./cmd/flip\`,
-\`go test ./internal/... ./cmd/...\`, and
+end: \`tools/blood-sqlite/setup.sh\`, \`tools/blood-sqlite/go.sh vet ./...\`, \`deploy/build-flip.sh .\`,
+\`tools/blood-sqlite/go.sh test ./internal/... ./cmd/...\`, and
 \`cd e2e && FLIP_BIN=/tmp/work/bin/flip go test ./...\`. Build the frontend first
 with \`cd web && agent-web-install && npm run build\` so the page-shell e2e tests can
 find web/dist beside that binary. If the supervised image lacks agent-web-install,
@@ -1391,8 +1391,8 @@ PR CI is red on PR #$pr in $REPO (branch \`ticket/$num\`, base
 
 Use the CI failure data below. Reproduce the failure locally, fix the
 cause, and verify with the same commands \`.github/workflows/pr-ci.yml\` runs:
-\`gofmt -l .\`, \`go vet ./...\`, \`go build -o bin/flip ./cmd/flip\`,
-\`go test ./internal/... ./cmd/...\`, and
+\`gofmt -l .\`, \`tools/blood-sqlite/setup.sh\`, \`tools/blood-sqlite/go.sh vet ./...\`, \`deploy/build-flip.sh .\`,
+\`tools/blood-sqlite/go.sh test ./internal/... ./cmd/...\`, and
 \`cd e2e && FLIP_BIN=/tmp/work/bin/flip go test ./...\` (the frontend must be built
 first: \`cd web && agent-web-install && npm run build\`). If the supervised image lacks
 agent-web-install, use npm ci --offline instead. For a web failure, also
@@ -1720,7 +1720,7 @@ research_prompt() {
 Carry out research GitHub issue #$num in $REPO using the approved issue context below.
 
 Do ONLY this ticket. Its acceptance criteria are the definition of done. Build
-the CLI with \`go build -o bin/flip ./cmd/flip\` and run whatever commands the
+the CLI with \`deploy/build-flip.sh .\` and run whatever commands the
 ticket needs. Supplied research inputs are in /tmp/task/data. If an input
 is missing, report a blocker.
 

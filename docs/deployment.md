@@ -79,7 +79,7 @@ verifies the pinned Blood archive, runs native tests and compares a complete
 generation against Go. `BLOOD_ARCHIVE` can name a local copy of the tarball.
 
 ```sh
-go build -o bin/flip ./cmd/flip
+deploy/build-flip.sh .
 deploy/build-scorer.sh bin/flip-score
 GOMEMLIMIT=320MiB GOGC=50 FLIP_BLOOD_SCORER="$PWD/bin/flip-score" bin/flip scorer
 ```
@@ -405,7 +405,7 @@ five a week), so do not repeat it in a loop.
 ### Verifying the public certificate
 
 Run this after every certificate replacement or Caddy pin change, from the
-operator's machine (a `go build -o bin/flip ./cmd/flip` checkout) or on the
+operator's machine (a `deploy/build-flip.sh .` checkout) or on the
 host as `/opt/flip/bin/flip`. It makes one TLS 1.3 handshake, sends no
 request and needs no Account credentials. Always name the host: nothing
 defaults it.

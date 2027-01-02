@@ -121,9 +121,9 @@ func bench(ctx context.Context, o options, log io.Writer) (*Record, error) {
 
 	bin := o.Bin
 	if bin == "" {
-		bin = filepath.Join(out, "flip")
-		fmt.Fprintf(log, "building %s with -tags pprof\n", o.Repo)
-		if rec.Build.Overlay, err = build(ctx, o.Repo, o.Root, bin); err != nil {
+		bin = filepath.Join(out, "bin", "flip")
+		fmt.Fprintf(log, "building %s with Blood SQLite and pprof\n", o.Repo)
+		if rec.Build.Overlay, err = build(ctx, o.Repo, o.Root, out); err != nil {
 			return nil, err
 		}
 	}
@@ -250,11 +250,11 @@ func bench(ctx context.Context, o options, log io.Writer) (*Record, error) {
 	return rec, nil
 }
 
-// build compiles repo's cmd/flip with -tags pprof. A checkout other than
+// build compiles repo's cmd/flip with Blood SQLite and pprof. A checkout other than
 // root gets root's hook overlaid, so every revision is measured through the
 // same hook; it returns the overlaid file, or "" when there was none.
-func build(ctx context.Context, repo, root, bin string) (string, error) {
-	args := []string{"build", "-tags", "pprof", "-o", bin}
+func build(ctx context.Context, repo, root, out string) (string, error) {
+	args := []string{out}
 	overlay := ""
 	same, err := sameDir(repo, root)
 	if err != nil {
@@ -270,7 +270,7 @@ func build(ctx context.Context, repo, root, bin string) (string, error) {
 			return "", err
 		}
 		spec, _ := json.Marshal(map[string]map[string]string{"Replace": {target: hook}})
-		path := bin + ".overlay.json"
+		path := filepath.Join(out, "flip.overlay.json")
 		if err := os.WriteFile(path, spec, 0o644); err != nil {
 			return "", err
 		}
@@ -278,12 +278,12 @@ func build(ctx context.Context, repo, root, bin string) (string, error) {
 		args = append(args, "-overlay", path)
 		overlay = hookFile
 	}
-	cmd := exec.CommandContext(ctx, "go", append(args, "./cmd/flip")...)
-	cmd.Dir = repo
+	cmd := exec.CommandContext(ctx, filepath.Join(root, "deploy", "build-flip.sh"), args...)
+	cmd.Env = append(os.Environ(), "BLOOD_GO_TAGS=pprof", "FLIP_SOURCE_DIR="+repo)
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
 	if err := cmd.Run(); err != nil {
-		return "", fmt.Errorf("go build in %s: %v\n%s", repo, err, stderr.String())
+		return "", fmt.Errorf("Blood SQLite build in %s: %v\n%s", repo, err, stderr.String())
 	}
 	return overlay, nil
 }

@@ -40,7 +40,7 @@ right tool" rule.
      earner and junk; add `--character` when the Account has several Characters.
 2. **Apply the change.** Prefer a git worktree so baseline artifacts survive:
    isolate the edit; keep `data/` shared and read-only. Rebuild with
-   `go build -o bin/flip ./cmd/flip` before re-capturing.
+   `deploy/build-flip.sh .` before re-capturing.
 3. **Re-capture** the same measurements on the changed code.
 4. **Diff and report:**
    - Shortlist: items added / dropped / re-ranked.

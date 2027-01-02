@@ -9,6 +9,9 @@ on:
     paths:
       - 'go.mod'
       - 'go.sum'
+      - 'third_party/bloody-sqlite/**'
+      - 'tools/blood-sqlite/*.sh'
+      - '.github/workflows/pr-ci.yml'
       - 'e2e/go.mod'
       - 'e2e/go.sum'
       - 'web/package-lock.json'
@@ -43,15 +46,18 @@ jobs:
         with:
           go-version-file: go.mod
 
+      - name: Prepare Blood SQLite
+        run: tools/blood-sqlite/setup.sh
+
       # -run '^$' compiles every test package and runs no test. The race flags
       # must match pr-ci.yml's race step, since they change every package's
       # build cache entry.
       - name: Build root module packages
         run: |
-          go vet ./...
-          go build -o bin/flip ./cmd/flip
-          go test -race -gcflags=all=-d=checkptr=0 -run '^$' ./internal/... ./cmd/...
-          go test -run '^$' ./internal/... ./cmd/...
+          tools/blood-sqlite/go.sh vet ./...
+          deploy/build-flip.sh .
+          tools/blood-sqlite/go.sh test -race -run '^$' ./internal/... ./cmd/...
+          tools/blood-sqlite/go.sh test -run '^$' ./internal/... ./cmd/...
 
       # The production browser journeys build tools/qa from inside the e2e run.
       - name: Build e2e packages

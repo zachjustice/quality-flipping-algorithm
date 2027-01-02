@@ -9,10 +9,8 @@ set -euo pipefail
 
 root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 
-# Build to bin/flip (never `go build ./...`, which would overwrite the root
-# flip directory). It is also the only location from which the server finds
-# web/dist.
-(cd "$root" && go build -o bin/flip ./cmd/flip && go build -o bin/fakestripe ./cmd/fakestripe)
+# Build beside web/dist so the server finds its assets.
+(cd "$root" && deploy/build-flip.sh . && go build -o bin/fakestripe ./cmd/fakestripe)
 
 cd "$root/web"
 [ -d node_modules ] || npm ci

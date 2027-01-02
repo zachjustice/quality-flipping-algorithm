@@ -2,9 +2,9 @@
 
 Production runs flip on the Blood SQLite library, for `journal.db` and `market.db`.
 [`deploy/build-flip.sh`](../deploy/build-flip.sh) builds it, `release.yml` ships that
-build and PR CI runs e2e on it. Without the build tag `bloodsqlite` the same source
-uses the Go driver, modernc.org/sqlite. The Go unit tests use that one, and so does the
-release to [roll back](#roll-back) to. Reasons are in
+build and PR CI tests it. The build tag `bloodsqlite` selects the driver for
+local builds and Go unit tests. The [rollback release](#roll-back) uses
+the Go driver, modernc.org/sqlite. Reasons are in
 [DECISIONS.md](research/blood-sqlite/DECISIONS.md).
 
 `candidate` below is a release on Blood, `fallback` the same commit on the Go driver.
@@ -63,16 +63,24 @@ of the commit to install. Archives of an uncommitted tree say
    check, both suites and the rehearsal. The benchmarks are about 50 minutes of it.
 
    ```sh
-   docs/research/blood-sqlite/ralph.sh --verify
+   (
+     set -e
+     for id in S2 F1 F2 F3 F4 F5 F6 F7 F8 G1 G2 A1 A2 A3 A4 V1 V2 V3 V4 P2 END; do
+       bash -euo pipefail "tools/blood-sqlite/checks/$id.sh"
+     done
+   )
    ```
 
 2. On native Linux amd64, with what [Build](#build) and [e2e](../e2e/README.md) need and
    `qemu-user-static`, as an unprivileged user. F1 needs the Mac.
 
    ```sh
-   for id in S2 F2 F3 F4 F5 F6 F7 F8 G1 G2 A1 A2 A3 A4 V1 V2 V3 P1 V4 P2 END; do
-     bash -euo pipefail "tools/blood-sqlite/checks/$id.sh" || { echo "$id failed"; break; }
-   done
+   (
+     set -e
+     for id in S2 F2 F3 F4 F5 F6 F7 F8 G1 G2 A1 A2 A3 A4 V1 V2 V3 P1 V4 P2 END; do
+       bash -euo pipefail "tools/blood-sqlite/checks/$id.sh"
+     done
+   )
    ```
 
    A benchmark that ends `unresolved` is not a pass. Find what kept the machine or its

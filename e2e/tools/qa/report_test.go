@@ -22,7 +22,7 @@ import (
 )
 
 func TestJSONModeStreamsTheReadyMailAndStoppingEvents(t *testing.T) {
-	session, err := startSession(options{Log: io.Discard})
+	session, err := startSession(withTestFlip(t, options{Log: io.Discard}))
 	if err != nil {
 		t.Fatalf("startSession: %v", err)
 	}
