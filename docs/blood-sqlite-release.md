@@ -35,8 +35,9 @@ flip carries the VCS stamp, so `flip compare` reports `(devel)`. `COMMIT` has th
 The [Blood SQLite candidate](../.github/workflows/blood-sqlite.yml) workflow builds
 both twice, checks them and keeps them for seven days as `blood-sqlite-releases`.
 It has no secrets and cannot deploy. It runs on pull requests that touch the driver,
-and can be dispatched. `bash tools/blood-sqlite/checks/P1.sh` does the
-same locally, on a Mac through Docker.
+on Linux only. V1 and END, which compare the two drivers, run only when it is dispatched:
+`gh workflow run blood-sqlite.yml --ref BRANCH`. `bash tools/blood-sqlite/checks/P1.sh`
+does the same as the workflow's packaging job locally, on a Mac through Docker.
 
 ## Rehearse
 
