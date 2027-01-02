@@ -637,10 +637,10 @@ func flipBinFromEnv() (string, error) {
 func buildFlip(root string, log io.Writer) (string, error) {
 	out := filepath.Join(root, "bin", "flip")
 	fmt.Fprintf(log, "building %s\n", out)
-	cmd := exec.Command("go", "build", "-o", out, "./cmd/flip")
+	cmd := exec.Command(filepath.Join(root, "deploy", "build-flip.sh"), root)
 	cmd.Dir = root
 	if combined, err := cmd.CombinedOutput(); err != nil {
-		return "", fmt.Errorf("go build -o bin/flip ./cmd/flip: %w\n%s", err, combined)
+		return "", fmt.Errorf("deploy/build-flip.sh: %w\n%s", err, combined)
 	}
 	return out, nil
 }

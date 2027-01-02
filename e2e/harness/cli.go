@@ -67,10 +67,6 @@ func buildDefaultBin() string {
 		fmt.Fprintf(os.Stderr, "harness: create temporary deployment: %v\n", err)
 		os.Exit(1)
 	}
-	if err := os.MkdirAll(filepath.Join(deployment, "bin"), 0o755); err != nil {
-		fmt.Fprintf(os.Stderr, "harness: create temporary bin directory: %v\n", err)
-		os.Exit(1)
-	}
 	if err := os.MkdirAll(filepath.Join(deployment, "web"), 0o755); err != nil {
 		fmt.Fprintf(os.Stderr, "harness: create temporary web directory: %v\n", err)
 		os.Exit(1)
@@ -80,12 +76,12 @@ func buildDefaultBin() string {
 		os.Exit(1)
 	}
 	out := filepath.Join(deployment, "bin", "flip")
-	cmd := exec.Command("go", "build", "-o", out, filepath.Join(root, "cmd", "flip"))
+	cmd := exec.Command(filepath.Join(root, "deploy", "build-flip.sh"), deployment)
 	cmd.Dir = root
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
 	if err := cmd.Run(); err != nil {
-		fmt.Fprintf(os.Stderr, "harness: go build ./cmd/flip failed: %v\n%s\n", err, stderr.String())
+		fmt.Fprintf(os.Stderr, "harness: deploy/build-flip.sh failed: %v\n%s\n", err, stderr.String())
 		os.Exit(1)
 	}
 	return out

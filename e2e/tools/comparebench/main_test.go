@@ -36,7 +36,7 @@ func TestComparisonBenchmark(t *testing.T) {
 			t.Fatal(err)
 		}
 		t.Chdir(out)
-		bin := "./flip"
+		bin := "./bin/flip"
 		var buf bytes.Buffer
 		if code := cli(context.Background(), []string{"-bin", bin, "-out", t.TempDir(), "-cold", "1", "-warm", "0", "-profile=false"}, &buf, &buf); code != 0 {
 			t.Fatalf("relative binary: %s", buf.String())
@@ -50,8 +50,8 @@ func TestComparisonBenchmark(t *testing.T) {
 		if rec.Workload != workloadVersion || rec.Machine.OS == "" || rec.Machine.LogicalCPUs == 0 {
 			t.Errorf("workload %q on machine %+v", rec.Workload, rec.Machine)
 		}
-		if len(b.SHA256) != 64 || b.GoVersion == "" || !b.hasTag("pprof") || b.Source == "" || rec.CodeVersion == "" {
-			t.Errorf("build %+v with code version %q, want the binary's digest, Go version, pprof tag, source and code version", b, rec.CodeVersion)
+		if len(b.SHA256) != 64 || b.GoVersion == "" || !b.hasTag("pprof") || !b.hasTag("bloodsqlite") || b.Source == "" || rec.CodeVersion == "" {
+			t.Errorf("build %+v with code version %q, want the binary's digest, Go version, pprof and bloodsqlite tags, source and code version", b, rec.CodeVersion)
 		}
 		if s := rec.Settings; s.Cold != 1 || s.Warm != 1 || !s.Profile || len(s.Command) == 0 {
 			t.Errorf("settings %+v", s)

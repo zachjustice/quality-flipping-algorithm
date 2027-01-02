@@ -3,9 +3,10 @@
 # production-shaped limits come from cg.sh.
 ARG GO_VERSION
 FROM golang:${GO_VERSION}-bookworm
-RUN apt-get update && apt-get install -y --no-install-recommends procps util-linux sysstat sqlite3 \
-    && rm -rf /var/lib/apt/lists/*
+RUN apt-get update && apt-get install -y --no-install-recommends clang-16 procps util-linux sysstat sqlite3 \
+    && rm -rf /var/lib/apt/lists/* && ln -s /usr/bin/clang-16 /usr/local/bin/clang
 ENV GOTOOLCHAIN=local GOFLAGS=-buildvcs=false TMPDIR=/var/tmp
 COPY src /src
+RUN cd /src && BLOOD_GO_TAGS=pprof deploy/build-flip.sh .
 RUN cd /src/e2e && go mod download && go build -o /dev/null ./tools/qa
 WORKDIR /src/e2e

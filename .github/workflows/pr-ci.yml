@@ -62,8 +62,7 @@ jobs:
               - 'deploy/**'
               # The SQLite library of the flip that e2e runs.
               - 'third_party/bloody-sqlite/**'
-              - 'tools/blood-sqlite/build.sh'
-              - 'tools/blood-sqlite/platform.sh'
+              - 'tools/blood-sqlite/*.sh'
               - 'go.mod'
               - 'go.sum'
               - '.github/workflows/release.yml'
@@ -73,6 +72,8 @@ jobs:
             go_src:
               - 'cmd/**'
               - 'internal/**'
+              - 'third_party/bloody-sqlite/**'
+              - 'tools/blood-sqlite/*.sh'
               - 'go.mod'
               - 'go.sum'
               - '.github/workflows/pr-ci.yml'
@@ -141,17 +142,22 @@ jobs:
             exit 1
           fi
 
+      - name: Prepare Blood SQLite
+        run: tools/blood-sqlite/setup.sh
+
+      - name: Check the test driver
+        run: tools/blood-sqlite/check-test-driver.sh ${{ needs.changes.outputs.go_src == 'true' && '-race' || '' }}
+
       - name: go vet
         if: matrix.suite == 'rest'
-        run: go vet ./...
+        run: tools/blood-sqlite/go.sh vet ./...
 
       # Unit tests run once: under the race detector when Go sources change,
-      # plain otherwise. checkptr is off: it doubles the CPU of the transpiled
-      # SQLite driver and checks no unsafe code of ours. An explicit
+      # plain otherwise. An explicit
       # `shell: bash` adds -o pipefail, so a failing test fails the step
       # through tee. warm-ci-caches.yml compiles with these same flags so this
-      # step starts from a warm build cache. Allow ten minutes per package:
-      # the journal and web race suites can exceed five on the hosted runners.
+      # step starts from a warm build cache. Allow 15 minutes per package
+      # for the longest Blood race suites.
       - name: Unit tests (race)
         id: race
         if: needs.changes.outputs.go_src == 'true'
@@ -161,7 +167,7 @@ jobs:
         run: |
           : > race.json
           race() {
-            go test -race -gcflags=all=-d=checkptr=0 -json -timeout 10m "$@" | tee -a race.json
+            tools/blood-sqlite/go.sh test -race -json -timeout 15m "$@" | tee -a race.json
           }
 
           # The long comparisons can overlap the real shutdown drain.
@@ -172,7 +178,7 @@ jobs:
           case "$SUITE" in
             rest)
               # Include new packages and children of the dedicated packages.
-              packages=$(go list -race -f '{{.Dir}}' ./internal/... ./cmd/... |
+              packages=$(tools/blood-sqlite/go.sh list -race -f '{{.Dir}}' ./internal/... ./cmd/... |
                 grep -Fxv -e "$PWD/internal/backtest" -e "$PWD/internal/journal" -e "$PWD/internal/tradelog/web")
               mapfile -t targets <<< "$packages"
               status=0
@@ -199,7 +205,7 @@ jobs:
       # need them.
       - name: Unit tests
         if: needs.changes.outputs.go_src != 'true'
-        run: go test ./internal/... ./cmd/...
+        run: tools/blood-sqlite/go.sh test ./internal/... ./cmd/...
 
   # Keep the Go result and race artifact available independently. The matrix
   # must fail this check even when it has partial results to publish.
@@ -306,7 +312,7 @@ jobs:
           seed: ${{ matrix.suite == 'journeys-phone' }}
           cold: ${{ github.event.inputs.cold_browser_setup == 'true' }}
 
-      # The build that release.yml ships, not the Go SQLite driver of go-tests.
+      # The packaged build that release.yml ships.
       - name: Build QFA
         run: deploy/build-flip.sh "$GITHUB_WORKSPACE"
 

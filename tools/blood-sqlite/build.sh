@@ -7,39 +7,42 @@
 # --library or --flip before OUTPUT_DIR does only that half, for a flip that is
 # compiled on another machine than its library. bundle.sh packs releases.
 # Offline. BLOOD_ARCHIVE names the pinned Blood release if it is not staged in
-# .scratch/blood-sqlite (see DECISIONS.md, S2). Needs a C compiler, Go and a
-# filled module cache.
+# .scratch/blood-sqlite or installed by the worker image. Needs Clang, Go
+# and a filled module cache. For local setup use tools/blood-sqlite/setup.sh.
 set -euo pipefail
 part=all
 case ${1:-} in --library | --flip) part=${1#--}; shift ;; esac
-[[ $# -eq 1 && -n "$1" ]] || { echo 'usage: build.sh [--library|--flip] OUTPUT_DIR' >&2; exit 2; }
+[[ $# -ge 1 && -n "$1" ]] || { echo 'usage: build.sh [--library|--flip] OUTPUT_DIR [GO BUILD FLAGS...]' >&2; exit 2; }
 root=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd -P)
+source_dir=${FLIP_SOURCE_DIR:-$root}
 # shellcheck source=tools/blood-sqlite/platform.sh
 source "$root/tools/blood-sqlite/platform.sh"
 mkdir -p "$1"
 out=$(cd "$1" && pwd -P)
+shift
 case "$out" in *[\'\"]*) echo 'OUTPUT_DIR must not contain quotes' >&2; exit 2 ;; esac
 # A failed build must not leave earlier output that looks current.
 rm -f "$out/bin/flip"
 
 if [[ $part != flip ]]; then
+    command -v clang >/dev/null || { echo 'Missing Clang. Install Clang and run tools/blood-sqlite/setup.sh.' >&2; exit 1; }
     rm -f "$out/go.env" "$out/lib/libbsqlite_v1.$ext" "$out/lib/NOTICES"
     # Blood refuses to build inside a Git checkout.
     work=$(mktemp -d)
     work=$(cd "$work" && pwd -P)
     trap 'rm -rf "$work"' EXIT
     unpack_blood "$work"
-    cp -R "$root/third_party/bloody-sqlite" "$work/driver"
+    cp -R "$source_dir/third_party/bloody-sqlite" "$work/driver"
     (
         isolate_blood "$work"
         cd "$work/driver"
         "${blood[@]}" build capi --release --cdylib --emit-header "$work/bsqlite_v1.h" -o "$work/libbsqlite_v1.$ext" >&2
     )
     # Clients compile against the checked-in header.
-    diff -u "$root/third_party/bloody-sqlite/capi/bsqlite_v1.h" "$work/bsqlite_v1.h" >&2
+    diff -u "$source_dir/third_party/bloody-sqlite/capi/bsqlite_v1.h" "$work/bsqlite_v1.h" >&2
 
     mkdir -p "$out/lib" "$out/include"
-    cp "$root"/third_party/bloody-sqlite/capi/*.h "$out/include/"
+    cp "$source_dir"/third_party/bloody-sqlite/capi/*.h "$out/include/"
     cp "$work/libbsqlite_v1.$ext" "$out/lib/"
     {
         printf 'libbsqlite_v1\n\nA changed copy of github.com/cajasmota/bloody-sqlite\n\n'
@@ -54,26 +57,29 @@ if [[ $part != flip ]]; then
     # Go caches cgo results by flags, not by the headers they find. The define
     # makes a changed header a changed flag.
     headers=$(cat "$out/include/bsqlite_v1.h" "$out/include/bsqlite_client.h" | shasum -a 256 | cut -c1-16)
+    # Resolve relative to this file when sourced so Clove can copy the library
+    # from its golden image and use it from the clone's own path.
     cat > "$out/go.env" <<END
+blood_go_dir=\$(cd "\$(dirname "\${BASH_SOURCE[0]}")" && pwd -P)
 export CGO_ENABLED=1
-export CGO_CFLAGS="-O2 -g '-I$out/include' -DBSQLITE_HEADERS=0x$headers"
-export CGO_LDFLAGS="'-L$out/lib' '-Wl,-rpath,$out/lib'"
+export CGO_CFLAGS="-O2 -g '-I\$blood_go_dir/include' -DBSQLITE_HEADERS=0x$headers"
+export CGO_LDFLAGS="'-L\$blood_go_dir/lib' '-Wl,-rpath,\$blood_go_dir/lib'"
+unset blood_go_dir
 unset LD_LIBRARY_PATH DYLD_LIBRARY_PATH DYLD_FALLBACK_LIBRARY_PATH
 END
 fi
 
 if [[ $part != library ]]; then
-    [[ -f $out/lib/libbsqlite_v1.$ext ]] || { echo "No library in $out" >&2; exit 1; }
+    [[ -f $out/lib/libbsqlite_v1.$ext && -f $out/go.env ]] || {
+        echo "Missing Blood SQLite library or go.env in $out. Run tools/blood-sqlite/setup.sh or rebuild this directory with build.sh --library." >&2
+        exit 1
+    }
     # shellcheck disable=SC1091
     source "$out/go.env"
     export CGO_LDFLAGS="'-L$out/lib' '-Wl,-rpath,$here/../lib'"
     # Debug information and the build ID would hold OUTPUT_DIR.
     export CGO_CFLAGS=${CGO_CFLAGS/ -g / }
     export GOCACHE=${GOCACHE:-$root/.scratch/blood-sqlite/go-cache} GOFLAGS=${GOFLAGS:--mod=readonly} GOPROXY=off GOWORK=off
-    tags=bloodsqlite
-    # cgo would also bring glibc's resolver, which the reference does not use and
-    # which asks for sockets that the units forbid.
-    if [[ $(go env GOOS) == linux ]]; then tags+=,netgo,osusergo; fi
-    cd "$root"
-    go build -trimpath -ldflags=-buildid= -tags "$tags" -o "$out/bin/flip" ./cmd/flip
+    cd "$source_dir"
+    go build "$@" -trimpath -ldflags=-buildid= -tags "$(blood_go_tags)" -o "$out/bin/flip" ./cmd/flip
 fi

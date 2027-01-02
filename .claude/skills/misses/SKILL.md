@@ -12,7 +12,8 @@ journaled shortlist, and says which gate dropped each one. Read-only.
 ## Quick start
 
 ```sh
-go run ./cmd/misses --user "$USER_ID" --days 7 --top 30
+tools/blood-sqlite/setup.sh
+tools/blood-sqlite/go.sh run ./cmd/misses --user "$USER_ID" --days 7 --top 30
 ```
 
 Needs `data/market.db` (collected 5m data), `data/journal.db` (recommendations),
