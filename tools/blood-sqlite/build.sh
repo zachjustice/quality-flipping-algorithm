@@ -54,15 +54,16 @@ if [[ $part != flip ]]; then
     } > "$work/NOTICES"
     grep -q 'never taking more than you give' "$work/NOTICES"
     cp "$work/NOTICES" "$out/lib/NOTICES"
-    # Go caches cgo results by flags, not by the headers they find. The define
-    # makes a changed header a changed flag.
-    headers=$(cat "$out/include/bsqlite_v1.h" "$out/include/bsqlite_client.h" | shasum -a 256 | cut -c1-16)
+    # Go's cache tracks cgo flags but misses changes to external headers and
+    # shared libraries replaced in place.
+    native=$(cat "$out/include/bsqlite_v1.h" "$out/include/bsqlite_client.h" \
+        "$out/lib/libbsqlite_v1.$ext" | shasum -a 256 | cut -c1-16)
     # Resolve relative to this file when sourced so Clove can copy the library
     # from its golden image and use it from the clone's own path.
     cat > "$out/go.env" <<END
 blood_go_dir=\$(cd "\$(dirname "\${BASH_SOURCE[0]}")" && pwd -P)
 export CGO_ENABLED=1
-export CGO_CFLAGS="-O2 -g '-I\$blood_go_dir/include' -DBSQLITE_HEADERS=0x$headers"
+export CGO_CFLAGS="-O2 -g '-I\$blood_go_dir/include' -DBSQLITE_NATIVE=0x$native"
 export CGO_LDFLAGS="'-L\$blood_go_dir/lib' '-Wl,-rpath,\$blood_go_dir/lib'"
 unset blood_go_dir
 unset LD_LIBRARY_PATH DYLD_LIBRARY_PATH DYLD_FALLBACK_LIBRARY_PATH
